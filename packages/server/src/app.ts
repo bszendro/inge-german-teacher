@@ -1,12 +1,16 @@
-import { Hono } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { TOKEN_HEADER, type CaptureRequest, type CaptureResponse, type LookupRequest } from "@inge/shared";
+import { DEFAULT_PORT, TOKEN_HEADER, type CaptureRequest, type CaptureResponse, type CreateQuizResponse, type LookupRequest } from "@inge/shared";
 import { migrate, upsertArticle } from "./db.ts";
 import { LlmError, type LlmGateway } from "./llm.ts";
 import { lookup, LookupRejected } from "./lookup.ts";
+import { createQuiz, finishQuiz, getQuiz, moreQuestions, QuizRejected, useHint } from "./quiz.ts";
+import { renderQuizPage } from "./quiz-page.ts";
 
-export interface AppOptions { db: DatabaseSync; token: string; llm: LlmGateway; now?: () => Date }
+export interface AppOptions { db: DatabaseSync; token: string; llm: LlmGateway; now?: () => Date;
+  /** The server's own origin; state-changing quiz-page requests must come from it. */
+  origin?: string }
 
 function parseLookup(body: unknown): LookupRequest | null {
   if (typeof body !== "object" || body === null) return null;
@@ -35,13 +39,21 @@ function parseCapture(body: unknown): CaptureRequest | null {
   return { url: b.url, title: b.title, variant: b.variant, fields: fields as Record<string, string> };
 }
 
-export function createApp({ db, token, llm, now = () => new Date() }: AppOptions) {
+export function createApp({ db, token, llm, now = () => new Date(), origin = `http://127.0.0.1:${DEFAULT_PORT}` }: AppOptions) {
   migrate(db);
   const app = new Hono();
 
   // Every extension-facing endpoint lives under this guard.
-  app.use("*", async (c, next) => {
+  const tokenGuard: MiddlewareHandler = async (c, next) => {
     if (!tokenMatches(c.req.header(TOKEN_HEADER), token)) return c.json({ error: "unauthorized" }, 401);
+    await next();
+  };
+  for (const path of ["/capture", "/lookup", "/quiz"]) app.use(path, tokenGuard);
+
+  // The quiz page is opened by navigation and cannot carry the token; its random id is the access
+  // control. Its state-changing requests must come from the server's own origin.
+  app.use("/q/*", async (c, next) => {
+    if (c.req.method !== "GET" && c.req.header("origin") !== origin) return c.json({ error: "bad origin" }, 403);
     await next();
   });
 
@@ -61,6 +73,65 @@ export function createApp({ db, token, llm, now = () => new Date() }: AppOptions
       if (e instanceof LookupRejected) return c.json({ error: e.message }, e.status);
       console.warn("[inge] lookup failed:", (e as Error).message);
       return c.json({ error: e instanceof LlmError ? e.message : "lookup failed" }, 502);
+    }
+  });
+
+  // Creation comes from the extension (Origin chrome-extension://…), so it is guarded by the token, not the Origin.
+  app.post("/quiz", async (c) => {
+    const url = ((await c.req.json().catch(() => null)) as { url?: unknown } | null)?.url;
+    if (typeof url !== "string" || !url) return c.json({ error: "invalid quiz request" }, 400);
+    try {
+      const id = await createQuiz(db, llm, now(), url);
+      const res: CreateQuizResponse = { quizUrl: `${origin}/q/${id}` };
+      return c.json(res);
+    } catch (e) {
+      return quizError(c, e);
+    }
+  });
+
+  const quizError = (c: Context, e: unknown) => {
+    if (e instanceof QuizRejected) return c.json({ error: e.message }, e.status);
+    console.warn("[inge] quiz failed:", (e as Error).message);
+    return c.json({ error: e instanceof LlmError ? e.message : "quiz failed" }, 502);
+  };
+
+  app.get("/q/:id", (c) => {
+    try {
+      return c.html(renderQuizPage(getQuiz(db, c.req.param("id"))));
+    } catch (e) {
+      return quizError(c, e);
+    }
+  });
+
+  const generating = new Set<string>();
+  app.post("/q/:id/more", async (c) => {
+    const id = c.req.param("id");
+    if (generating.has(id)) return c.json({ error: "questions are already being written" }, 409);
+    generating.add(id);
+    try {
+      await moreQuestions(db, llm, now(), id);
+      return c.json({ ok: true });
+    } catch (e) {
+      return quizError(c, e);
+    } finally {
+      generating.delete(id);
+    }
+  });
+
+  app.post("/q/:id/finish", (c) => {
+    try {
+      finishQuiz(db, now(), c.req.param("id"));
+      return c.json({ ok: true });
+    } catch (e) {
+      return quizError(c, e);
+    }
+  });
+
+  app.post("/q/:id/hint/:questionId", (c) => {
+    try {
+      return c.json({ gloss: useHint(db, c.req.param("id"), Number(c.req.param("questionId"))) });
+    } catch (e) {
+      return quizError(c, e);
     }
   });
 

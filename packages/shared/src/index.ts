@@ -57,3 +57,10 @@ export interface LookupResponse {
   gloss: string;
   content: EntryContent;
 }
+
+export interface CreateQuizRequest { url: string }
+
+export interface CreateQuizResponse {
+  /** The quiz page; the random id in it is the only access control for the page. */
+  quizUrl: string;
+}

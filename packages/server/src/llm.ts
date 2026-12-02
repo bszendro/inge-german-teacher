@@ -4,7 +4,7 @@
 import type { EntryContent, Variant } from "@inge/shared";
 import type { LookupContext } from "./context.ts";
 
-export type Task = "findLemma" | "resolveMeaning";
+export type Task = "findLemma" | "resolveMeaning" | "writeQuestions";
 export interface LlmRequest { task: Task; model: string; system: string; user: string }
 export interface LlmTransport { complete(req: LlmRequest): Promise<string> }
 
@@ -14,12 +14,33 @@ export interface Candidate { entryId: number; gloss: string; sentence: string; h
 /** `content` is present when a new meaning is created, or when the matched entry has none stored yet. */
 export type MeaningResolution = { entryId: number | null; gloss: string; content: EntryContent | null };
 
+export interface QuestionTarget { entryId: number; lemma: string; gloss: string; sentence: string }
+export interface CommonQuestion { question: string; lemma: string; gloss: string; sentence: string }
+export interface WriteQuestionsInput {
+  title: string;
+  /** The whole article text. */
+  text: string;
+  variant: Variant;
+  targets: QuestionTarget[];
+  /** How many common-word questions are still needed. */
+  k: number;
+  /** Questions already asked in this quiz. */
+  asked: string[];
+}
+export interface WrittenQuestions {
+  /** One question per target. */
+  forTargets: Array<{ entryId: number; question: string }>;
+  /** Common-word candidates in order of preference; the caller filters and keeps the first k. */
+  common: CommonQuestion[];
+}
+
 export interface LlmGateway {
+  writeQuestions(input: WriteQuestionsInput): Promise<WrittenQuestions>;
   findLemma(ctx: LookupContext, word: string, variant: Variant): Promise<string>;
   resolveMeaning(ctx: LookupContext, word: string, lemma: string, variant: Variant, candidates: Candidate[]): Promise<MeaningResolution>;
 }
 
-export interface Models { findLemma: string; resolveMeaning: string }
+export interface Models { findLemma: string; resolveMeaning: string; writeQuestions: string }
 
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 
@@ -90,6 +111,36 @@ export function createGateway(transport: LlmTransport, models: Models): LlmGatew
     `Article title: ${c.title}\nParagraph:\n${c.paragraph}\nSentence (the word is marked with «»):\n${c.markedSentence}\nWord: ${word}`;
 
   return {
+    writeQuestions(input) {
+      const { targets, k } = input;
+      const targetList = targets.length
+        ? targets.map((t) => `- id ${t.entryId}: lemma "${t.lemma}", gloss "${t.gloss}", article sentence "${t.sentence}"`).join("\n")
+        : "(none)";
+      const asked = input.asked.length ? input.asked.map((q) => `- ${q}`).join("\n") : "(none)";
+      return ask(
+        {
+          task: "writeQuestions", model: models.writeQuestions,
+          system: `You write quiz questions about a German article for a learner at about B1 level. Write the questions in simple German. Each question is designed to make the learner produce one target word (the lemma, in any suitable inflected form) in their answer. Rules: the target never appears in the question; the question can be answered from the article and naturally needs the target in the answer; do not ask about a lemma that is already a target in this quiz or repeat an already asked question. Lemma rules: the lemma is the dictionary form with inflection, conjugation and word order removed (separable verb "fängt … an" → "anfangen"); a fixed multi-word expression is given whole in base form. ${common(input.variant)} Write one question for each given target. Then choose k + 1 further common German words from the article that a B1 learner should know (k = ${k}; none if k = 0), each with its own question, in order of preference; for each give its lemma, a short English gloss, and the article sentence it comes from. Format: {"targetQuestions": [{"entryId": <id>, "question": "..."}], "common": [{"question": "...", "lemma": "...", "gloss": "...", "sentence": "..."}]}`,
+          user: `Article title: ${input.title}\nArticle:\n${input.text}\nk = ${k}\nTargets:\n${targetList}\nQuestions already asked in this quiz:\n${asked}`,
+        },
+        (v) => {
+          const o = (v ?? {}) as Record<string, unknown>;
+          const tq = Array.isArray(o.targetQuestions) ? o.targetQuestions : [];
+          const forTargets = targets.map((t) => {
+            const q = tq.find((x: any) => x?.entryId === t.entryId) as { question?: unknown } | undefined;
+            return { entryId: t.entryId, question: need(q?.question, `question for target ${t.entryId}`) };
+          });
+          const list = Array.isArray(o.common) ? o.common : [];
+          const common: CommonQuestion[] = k === 0 ? [] : list.map((c: any) => ({
+            question: need(c?.question, "common question"),
+            lemma: need(c?.lemma, "common lemma"),
+            gloss: need(c?.gloss, "common gloss"),
+            sentence: need(c?.sentence, "common sentence"),
+          }));
+          return { forTargets, common };
+        },
+      );
+    },
     findLemma(ctx, word, variant) {
       return ask(
         {
@@ -150,15 +201,16 @@ export class ClaudeTransport implements LlmTransport {
   }
 }
 
-/** Reads ANTHROPIC_API_KEY and optional INGE_MODEL_FIND_LEMMA / INGE_MODEL_RESOLVE_MEANING. */
+/** Reads ANTHROPIC_API_KEY and optional INGE_MODEL_FIND_LEMMA / INGE_MODEL_RESOLVE_MEANING / INGE_MODEL_WRITE_QUESTIONS. */
 export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): LlmGateway {
   const key = env.ANTHROPIC_API_KEY;
   if (!key) {
     const fail = async (): Promise<never> => { throw new LlmError("ANTHROPIC_API_KEY is not set on the Inge server"); };
-    return { findLemma: fail, resolveMeaning: fail };
+    return { findLemma: fail, resolveMeaning: fail, writeQuestions: fail };
   }
   return createGateway(new ClaudeTransport(key), {
     findLemma: env.INGE_MODEL_FIND_LEMMA ?? "claude-haiku-5-5",
     resolveMeaning: env.INGE_MODEL_RESOLVE_MEANING ?? "claude-haiku-5-5",
+    writeQuestions: env.INGE_MODEL_WRITE_QUESTIONS ?? "claude-sonnet-5-5",
   });
 }

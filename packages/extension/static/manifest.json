@@ -13,7 +13,7 @@
   "commands": {
     "quiz": {
       "suggested_key": { "default": "Alt+Shift+Q" },
-      "description": "Capture this article for Inge (quiz)"
+      "description": "Start an Inge quiz on this article"
     }
   }
 }

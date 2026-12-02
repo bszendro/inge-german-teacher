@@ -31,7 +31,7 @@ beforeEach(async () => {
   calls = [];
   const llm = createGateway(
     { complete: async (r) => { calls.push(r); const x = replies.shift(); if (x === undefined) throw new Error("no scripted reply"); return x; } },
-    { findLemma: "haiku-a", resolveMeaning: "haiku-b" },
+    { findLemma: "haiku-a", resolveMeaning: "haiku-b", writeQuestions: "sonnet-x" },
   );
   app = createApp({ db, token: TOKEN, llm, now: () => clock });
   await req("/capture", { url: URL1, title: "T", variant: "CH", fields: { article: TEXT } });

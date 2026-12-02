@@ -31,6 +31,26 @@ export function migrate(db: DatabaseSync): void {
       sentence TEXT NOT NULL,
       at TEXT NOT NULL,
       source TEXT NOT NULL CHECK (source IN ('lookup'))
+    );
+    CREATE TABLE IF NOT EXISTS quiz (
+      id TEXT PRIMARY KEY,
+      article_id INTEGER NOT NULL REFERENCES article (id),
+      created_at TEXT NOT NULL,
+      finished_at TEXT,
+      -- how many questions the latest batch fell short of
+      last_missing INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS quiz_question (
+      id INTEGER PRIMARY KEY,
+      quiz_id TEXT NOT NULL REFERENCES quiz (id),
+      -- null for a common word that is not in the lexicon
+      entry_id INTEGER REFERENCES entry (id),
+      lemma TEXT NOT NULL,
+      gloss TEXT NOT NULL,
+      sentence TEXT NOT NULL,
+      text TEXT NOT NULL,
+      hint_used INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
     )`);
   // Databases created before the popup content existed.
   const cols = db.prepare("PRAGMA table_info(entry)").all() as Array<{ name: string }>;

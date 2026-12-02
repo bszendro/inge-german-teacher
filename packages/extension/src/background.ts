@@ -1,6 +1,7 @@
 import type { CaptureRequest, LookupRequest } from "@inge/shared";
 import { findSite, postCapture } from "./capture.ts";
 import { lookupWord } from "./lookup-client.ts";
+import { createQuiz } from "./quiz-client.ts";
 import { loadSettings } from "./options.ts";
 import type { FieldSpec } from "./extract.ts";
 
@@ -11,7 +12,7 @@ function badge(tabId: number, text: "OK" | "ERR") {
 }
 
 /** Extracts the configured fields from the tab and sends them to the server. */
-async function captureArticle(tabId: number, url: string) {
+async function captureArticle(tabId: number, url: string): Promise<string> {
   // Settings are read on every capture, so option changes apply immediately.
   const settings = await loadSettings(chrome.storage.local);
   const site = findSite(settings, url);
@@ -29,6 +30,7 @@ async function captureArticle(tabId: number, url: string) {
   const req: CaptureRequest = { url: result.url, title: result.title, variant: site.variant, fields: result.fields };
   const res = await postCapture(settings.token, req);
   console.log(`[inge] article ${res.articleId} ${res.status}`);
+  return result.url;
 }
 
 async function capture(tab: chrome.tabs.Tab) {
@@ -42,6 +44,21 @@ async function capture(tab: chrome.tabs.Tab) {
   }
 }
 
+/** The quiz hotkey: captures the article if needed, creates a quiz and opens it in a new tab. */
+async function startQuiz(tab: chrome.tabs.Tab) {
+  if (tab.id === undefined || !tab.url) return;
+  try {
+    const captured = await captureArticle(tab.id, tab.url);
+    const settings = await loadSettings(chrome.storage.local);
+    const quiz = await createQuiz(settings.token, captured);
+    if (!quiz.ok) throw new Error(quiz.error);
+    await chrome.tabs.create({ url: quiz.quizUrl });
+  } catch (e) {
+    console.warn("[inge] quiz failed:", (e as Error).message);
+    badge(tab.id, "ERR");
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tabId = sender.tab?.id;
   if (msg?.type === "lookup-fields") {
@@ -51,7 +68,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === "lookup" && tabId !== undefined) {
     const req: LookupRequest = { url: msg.url, field: msg.field, offset: msg.offset, word: msg.word };
     loadSettings(chrome.storage.local)
-      .then((s) => lookupWord(s.token, req, () => captureArticle(tabId, req.url)))
+      .then((s) => lookupWord(s.token, req, async () => { await captureArticle(tabId, req.url); }))
       .then(sendResponse);
     return true;
   }
@@ -61,6 +78,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 chrome.commands.onCommand.addListener(async (cmd) => {
   if (cmd !== "quiz") return;
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab) await capture(tab);
+  if (tab) await startQuiz(tab);
 });
 chrome.action.onClicked.addListener((tab) => void capture(tab));

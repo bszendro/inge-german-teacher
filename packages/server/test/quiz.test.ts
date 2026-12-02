@@ -1,0 +1,219 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { createApp } from "../src/app.ts";
+import { createGateway, type LlmRequest } from "../src/llm.ts";
+import { TOKEN_HEADER } from "@inge/shared";
+
+const TOKEN = "t";
+const ORIGIN = "http://127.0.0.1:8787";
+const URL1 = "https://www.watson.ch/a";
+const TEXT = "Der Riegel klemmt. Er isst einen Riegel. Das Spiel fängt gleich an. Der Hund bellt laut.";
+
+let db: DatabaseSync;
+let app: ReturnType<typeof createApp>;
+let replies: string[];
+let calls: LlmRequest[];
+
+const json = (v: unknown) => JSON.stringify(v);
+const rows = (sql: string) => db.prepare(sql).all() as Array<Record<string, any>>;
+const post = (path: string, body: unknown = {}, headers: Record<string, string> = { [TOKEN_HEADER]: TOKEN }) =>
+  app.request(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+const fromPage = (path: string, origin: string | null = ORIGIN) =>
+  app.request(path, { method: "POST", headers: origin === null ? {} : { origin } });
+const quizPath = (quizUrl: string) => new URL(quizUrl).pathname;
+
+const entry = (lemma: string, gloss: string, sentence: string, articleId = 1) => {
+  const id = Number(db.prepare("INSERT INTO entry (lemma, gloss, state, interval_days, due_at, created_at) VALUES (?, ?, 'learning', 1, 'x', 'x')")
+    .run(lemma, gloss).lastInsertRowid);
+  db.prepare("INSERT INTO occurrence (entry_id, article_id, field, offset, sentence, at, source) VALUES (?, ?, 'article', 0, ?, 'x', 'lookup')")
+    .run(id, articleId, sentence);
+  return id;
+};
+const common = (lemma: string, question = `Frage zu ${lemma}?`) => ({ question, lemma, gloss: `gloss of ${lemma}`, sentence: `Satz mit ${lemma}.` });
+const written = (targets: Array<[number, string]>, commons: unknown[] = []) => {
+  replies.push(json({ targetQuestions: targets.map(([entryId, question]) => ({ entryId, question })), common: commons }));
+};
+const startQuiz = async () => {
+  const res = await post("/quiz", { url: URL1 });
+  expect(res.status).toBe(200);
+  return quizPath(((await res.json()) as any).quizUrl);
+};
+const page = async (path: string) => (await app.request(path)).text();
+
+beforeEach(async () => {
+  db = new DatabaseSync(":memory:");
+  replies = [];
+  calls = [];
+  const llm = createGateway(
+    { complete: async (r) => { calls.push(r); const x = replies.shift(); if (x === undefined) throw new Error("no scripted reply"); return x; } },
+    { findLemma: "h", resolveMeaning: "h", writeQuestions: "sonnet-x" },
+  );
+  app = createApp({ db, token: TOKEN, llm, origin: ORIGIN });
+  await post("/capture", { url: URL1, title: "Titel", variant: "CH", fields: { article: TEXT } });
+});
+
+describe("POST /quiz", () => {
+  it("needs the token", async () => {
+    const res = await post("/quiz", { url: URL1 }, {});
+    expect(res.status).toBe(401);
+    expect(rows("SELECT * FROM quiz")).toHaveLength(0);
+  });
+
+  it("rejects a malformed body and an article that was not captured", async () => {
+    expect((await post("/quiz", {})).status).toBe(400);
+    expect((await post("/quiz", { url: "https://example.com/x" })).status).toBe(404);
+  });
+
+  it("returns the quiz page url on the server's origin with a random id", async () => {
+    written([], [common("a"), common("b"), common("c"), common("d")]);
+    written([], [common("a"), common("b"), common("c"), common("d")]);
+    const u1 = ((await (await post("/quiz", { url: URL1 })).json()) as any).quizUrl as string;
+    const u2 = ((await (await post("/quiz", { url: URL1 })).json()) as any).quizUrl as string;
+    expect(u1).toMatch(new RegExp(`^${ORIGIN}/q/[0-9a-f]{32}$`));
+    expect(u1).not.toBe(u2);
+  });
+
+  it("records nothing when the LLM fails", async () => {
+    replies.push("nope", "nope");
+    expect((await post("/quiz", { url: URL1 })).status).toBe(502);
+    expect(rows("SELECT * FROM quiz")).toHaveLength(0);
+  });
+});
+
+describe("targets", () => {
+  it("uses entries from this article before common words, with the article sentence", async () => {
+    const riegel = entry("Riegel", "bolt (door)", "Der «Riegel» klemmt.");
+    await post("/capture", { url: "https://www.watson.ch/b", title: "B", variant: "CH", fields: { article: "Anderer Artikel." } });
+    entry("Fremd", "foreign", "Anderer Artikel.", 2);
+    written([[riegel, "Was klemmt?"]], [common("Hund"), common("Spiel"), common("laut")]);
+    const path = await startQuiz();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].model).toBe("sonnet-x");
+    expect(calls[0].user).toContain(TEXT);
+    expect(calls[0].user).toContain("Riegel");
+    expect(calls[0].user).toContain("bolt (door)");
+    expect(calls[0].user).toContain("Der Riegel klemmt.");
+    expect(calls[0].user).not.toContain("Fremd");
+    expect(calls[0].system).toContain("Swiss");
+    expect(rows("SELECT entry_id, lemma, gloss, text FROM quiz_question ORDER BY id")).toEqual([
+      { entry_id: riegel, lemma: "Riegel", gloss: "bolt (door)", text: "Was klemmt?" },
+      { entry_id: null, lemma: "Hund", gloss: "gloss of Hund", text: "Frage zu Hund?" },
+      { entry_id: null, lemma: "Spiel", gloss: "gloss of Spiel", text: "Frage zu Spiel?" },
+    ]);
+    const html = await page(path);
+    expect(html).toContain("Was klemmt?");
+    expect(html).toContain("Frage zu Hund?");
+    expect(html).not.toContain("Frage zu laut?");
+  });
+
+  it("takes at most three entries and asks for no common words then", async () => {
+    const ids = ["a", "b", "c", "d"].map((l) => entry(l, `g${l}`, `Satz «${l}».`));
+    written(ids.slice(1).map((id, i) => [id, `Q${i}`] as [number, string]));
+    await startQuiz();
+    expect(rows("SELECT entry_id FROM quiz_question").map((r) => r.entry_id)).toHaveLength(3);
+    expect(calls[0].user).toContain("k = 0");
+  });
+
+  it("'More questions' never reuses a target from the same quiz", async () => {
+    const ids = ["a", "b", "c", "d"].map((l) => entry(l, `g${l}`, `Satz «${l}».`));
+    written(ids.slice(1).map((id, i) => [id, `Q${i}`] as [number, string]));
+    const path = await startQuiz();
+    written([[ids[0], "Q3"]], [common("x"), common("y"), common("z")]);
+    expect((await fromPage(`${path}/more`)).status).toBe(200);
+    const used = rows("SELECT entry_id, lemma FROM quiz_question ORDER BY id");
+    expect(used.map((r) => r.lemma)).toEqual(["d", "c", "b", "a", "x", "y"]);
+    // the second request told the LLM what was already asked
+    expect(calls[1].user).toContain("Q0");
+    expect(calls[1].user).toContain("Q2");
+    expect(calls[1].user).toContain("id " + ids[0] + ":");
+    expect(calls[1].user).not.toContain("id " + ids[1] + ":");
+  });
+
+  it("drops a common-word candidate whose lemma matches an earlier quiz target, and uses the spare", async () => {
+    written([], [common("Hund"), common("Spiel"), common("laut"), common("Katze")]);
+    const path = await startQuiz();
+    expect(rows("SELECT lemma FROM quiz_question ORDER BY id").map((r) => r.lemma)).toEqual(["Hund", "Spiel", "laut"]);
+    written([], [common("hund"), common("Spiel"), common("Katze"), common("Maus"), common("Tisch")]);
+    await fromPage(`${path}/more`);
+    expect(rows("SELECT lemma FROM quiz_question ORDER BY id").map((r) => r.lemma)).toEqual(["Hund", "Spiel", "laut", "Katze", "Maus", "Tisch"]);
+  });
+
+  it("shows a note and keeps fewer questions when the generator can't fill all slots", async () => {
+    written([], [common("Hund")]);
+    const path = await startQuiz();
+    expect(rows("SELECT * FROM quiz_question")).toHaveLength(1);
+    const html = await page(path);
+    expect(html).toContain("Only 1 of 3 questions could be made");
+  });
+
+  it("shows no note when all slots are filled", async () => {
+    written([], [common("a"), common("b"), common("c"), common("d")]);
+    expect(await page(await startQuiz())).not.toContain("could be made");
+  });
+
+  it("treats a reply missing a target's question as invalid", async () => {
+    const id = entry("Riegel", "bolt", "Der «Riegel» klemmt.");
+    replies.push(json({ targetQuestions: [], common: [] }), json({ targetQuestions: [], common: [] }));
+    expect((await post("/quiz", { url: URL1 })).status).toBe(502);
+    expect(calls).toHaveLength(2);
+    expect(id).toBe(1);
+  });
+});
+
+describe("quiz page", () => {
+  it("does not show the article, and needs no token", async () => {
+    written([], [common("Hund"), common("Spiel"), common("laut")]);
+    const html = await page(await startQuiz());
+    expect(html).not.toContain("Der Riegel klemmt");
+    expect(html).toContain("<input");
+  });
+
+  it("escapes question text", async () => {
+    written([], [common("Hund", "<script>alert(1)</script>"), common("a"), common("b")]);
+    const html = await page(await startQuiz());
+    expect(html).not.toContain("<script>alert(1)");
+    expect(html).toContain("&lt;script&gt;");
+  });
+
+  it("answers 404 for an unknown quiz id", async () => {
+    expect((await app.request("/q/" + "0".repeat(32))).status).toBe(404);
+  });
+
+  it("the hint reveals the stored gloss for an entry and the reply's gloss for a common word, and is recorded", async () => {
+    const riegel = entry("Riegel", "bolt (door)", "Der «Riegel» klemmt.");
+    written([[riegel, "Was klemmt?"]], [common("Hund"), common("Spiel"), common("laut")]);
+    const path = await startQuiz();
+    const [q1, q2] = rows("SELECT id FROM quiz_question ORDER BY id").map((r) => r.id);
+    expect(await (await fromPage(`${path}/hint/${q1}`)).json()).toEqual({ gloss: "bolt (door)" });
+    expect(await (await fromPage(`${path}/hint/${q2}`)).json()).toEqual({ gloss: "gloss of Hund" });
+    expect(rows("SELECT hint_used FROM quiz_question ORDER BY id").map((r) => r.hint_used)).toEqual([1, 1, 0]);
+    expect((await fromPage(`${path}/hint/9999`)).status).toBe(404);
+    expect(await page(path)).toContain("bolt (door)");
+  });
+});
+
+describe("Finish", () => {
+  it("marks the quiz finished and refuses more questions afterwards", async () => {
+    written([], [common("a"), common("b"), common("c")]);
+    const path = await startQuiz();
+    expect(rows("SELECT finished_at FROM quiz")[0].finished_at).toBeNull();
+    expect((await fromPage(`${path}/finish`)).status).toBe(200);
+    expect(rows("SELECT finished_at FROM quiz")[0].finished_at).not.toBeNull();
+    expect((await fromPage(`${path}/more`)).status).toBe(409);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("Origin protection", () => {
+  it.each(["more", "finish", "hint/1"])("rejects a foreign or missing Origin on /%s", async (action) => {
+    written([], [common("a"), common("b"), common("c")]);
+    const path = await startQuiz();
+    for (const origin of ["https://evil.example", "http://127.0.0.1:9999", null]) {
+      const res = await fromPage(`${path}/${action}`, origin);
+      expect(res.status).toBe(403);
+    }
+    expect(rows("SELECT finished_at FROM quiz")[0].finished_at).toBeNull();
+    expect(rows("SELECT hint_used FROM quiz_question").every((r) => r.hint_used === 0)).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+});

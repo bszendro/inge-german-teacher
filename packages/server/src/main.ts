@@ -11,7 +11,7 @@ const port = Number(process.env.INGE_PORT ?? DEFAULT_PORT);
 const { token, created } = loadOrCreateToken(dataDir);
 const db = new DatabaseSync(join(dataDir, "inge.db"));
 
-serve({ fetch: createApp({ db, token, llm: gatewayFromEnv() }).fetch, hostname: "127.0.0.1", port }, (info) => {
+serve({ fetch: createApp({ db, token, llm: gatewayFromEnv(), origin: `http://127.0.0.1:${port}` }).fetch, hostname: "127.0.0.1", port }, (info) => {
   console.log(`Inge server listening on http://127.0.0.1:${info.port}`);
   console.log(`Token (${created ? "newly generated" : "stored in " + join(dataDir, "token")}): ${token}`);
 });
