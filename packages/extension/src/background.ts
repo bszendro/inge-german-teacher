@@ -1,6 +1,6 @@
 import type { CaptureRequest, LookupRequest } from "@inge/shared";
 import { findSite, postCapture } from "./capture.ts";
-import { lookupWord } from "./lookup-client.ts";
+import { lookupWord, undoLookup } from "./lookup-client.ts";
 import { loadSettings } from "./options.ts";
 import type { FieldSpec } from "./extract.ts";
 
@@ -52,6 +52,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const req: LookupRequest = { url: msg.url, field: msg.field, offset: msg.offset, word: msg.word };
     loadSettings(chrome.storage.local)
       .then((s) => lookupWord(s.token, req, () => captureArticle(tabId, req.url)))
+      .then(sendResponse);
+    return true;
+  }
+  if (msg?.type === "undo" && typeof msg.lookupId === "number") {
+    loadSettings(chrome.storage.local).then((s) => undoLookup(s.token, msg.lookupId))
+      .catch(() => ({ ok: false, error: "undo failed" }))
       .then(sendResponse);
     return true;
   }

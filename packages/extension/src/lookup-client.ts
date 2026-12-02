@@ -1,4 +1,4 @@
-import { TOKEN_HEADER, type LookupRequest, type LookupResponse } from "@inge/shared";
+import { TOKEN_HEADER, type UndoRequest, type LookupRequest, type LookupResponse } from "@inge/shared";
 import { SERVER_URL } from "./capture.ts";
 
 export type LookupResult = { ok: true; lookup: LookupResponse } | { ok: false; error: string };
@@ -45,4 +45,24 @@ export async function lookupWord(
   } catch (e) {
     return { ok: false, error: e instanceof NotCaptured ? "lookup failed: article not captured" : (e as Error).message };
   }
+}
+
+export type UndoResult = { ok: true } | { ok: false; error: string };
+
+/** Undoes a lookup ("I knew this"). */
+export async function undoLookup(token: string, lookupId: number, fetchImpl: typeof fetch = fetch): Promise<UndoResult> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`${SERVER_URL}/lookup/undo`, {
+      method: "POST",
+      headers: { "content-type": "application/json", [TOKEN_HEADER]: token },
+      body: JSON.stringify({ lookupId } satisfies UndoRequest),
+    });
+  } catch {
+    return { ok: false, error: NOT_RUNNING };
+  }
+  if (res.ok) return { ok: true };
+  if (res.status === 401) return { ok: false, error: "Inge server rejected the token" };
+  const detail = await res.json().then((b: { error?: string }) => b.error, () => undefined);
+  return { ok: false, error: detail ? `undo failed: ${detail}` : "undo failed" };
 }

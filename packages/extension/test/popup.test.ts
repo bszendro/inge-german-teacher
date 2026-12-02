@@ -3,7 +3,7 @@ import type { LookupResponse } from "@inge/shared";
 import { headline, variantTag } from "../src/popup.ts";
 
 const base: LookupResponse = {
-  entryId: 1, lemma: "Velo", gloss: "bicycle",
+  lookupId: 1, entryId: 1, lemma: "Velo", gloss: "bicycle",
   content: {
     grammar: { article: "das", plural: "Velos", separablePrefix: null },
     variant: "CH", otherVariant: "Fahrrad",

@@ -59,7 +59,8 @@ export function closePopup() {
   host = null;
 }
 
-export function showPopup(x: number, y: number, c: PopupContent) {
+/** `onKnew` is called when "I knew this" is pressed; the button shows only on a result. */
+export function showPopup(x: number, y: number, c: PopupContent, onKnew?: () => void) {
   closePopup();
   const h = document.createElement("div");
   h.style.cssText = "all:initial;position:fixed;z-index:2147483647;left:0;top:0";
@@ -78,7 +79,16 @@ export function showPopup(x: number, y: number, c: PopupContent) {
   };
   if (c.kind === "loading") box.append(line(c.word, true), line("…", false, true));
   else if (c.kind === "error") box.append(line(c.word, true), line(c.message));
-  else box.append(...resultSections(c.lookup));
+  else {
+    box.append(...resultSections(c.lookup));
+    if (onKnew) {
+      const b = document.createElement("button");
+      b.textContent = "I knew this";
+      b.style.cssText = "margin-top:10px;padding:3px 8px;font:inherit;cursor:pointer";
+      b.addEventListener("click", onKnew);
+      box.append(b);
+    }
+  }
   root.append(box);
   document.documentElement.append(h);
   host = h;
