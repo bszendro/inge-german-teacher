@@ -82,7 +82,12 @@ export function createGateway(transport: LlmTransport, models: Models): LlmGatew
 }
 
 export class ClaudeTransport implements LlmTransport {
-  constructor(private apiKey: string, private fetchImpl: typeof fetch = fetch) {}
+  private apiKey: string;
+  private fetchImpl: typeof fetch;
+  constructor(apiKey: string, fetchImpl: typeof fetch = fetch) {
+    this.apiKey = apiKey;
+    this.fetchImpl = fetchImpl;
+  }
   async complete(req: LlmRequest): Promise<string> {
     const res = await this.fetchImpl("https://api.anthropic.com/v1/messages", {
       method: "POST",

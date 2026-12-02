@@ -7,7 +7,11 @@ import type { Candidate, LlmGateway } from "./llm.ts";
 import { lookupTransition } from "./scheduler.ts";
 
 export class LookupRejected extends Error {
-  constructor(public status: 400 | 404 | 409, message: string) { super(message); }
+  status: 400 | 404 | 409;
+  constructor(status: 400 | 404 | 409, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 interface ArticleRow { id: number; title: string; variant: Variant; fields: string }
