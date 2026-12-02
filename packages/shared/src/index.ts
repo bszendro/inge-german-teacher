@@ -52,12 +52,8 @@ export interface EntryContent {
 }
 
 export interface LookupResponse {
-  /** Identifies this lookup so the popup can undo it. */
-  lookupId: number;
   entryId: number;
   lemma: string;
   gloss: string;
   content: EntryContent;
 }
-
-export interface UndoRequest { lookupId: number }

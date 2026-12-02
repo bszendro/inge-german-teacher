@@ -4,7 +4,7 @@
 import { extractField, findRoots, type FieldSpec } from "./extract.ts";
 import { closePopup, showPopup } from "./popup.ts";
 import { wordBounds } from "./words.ts";
-import type { LookupResult, UndoResult } from "./lookup-client.ts";
+import type { LookupResult } from "./lookup-client.ts";
 
 const LOOKUP_KEY = "Alt";
 const HIGHLIGHT = "inge-word";
@@ -86,19 +86,7 @@ interface Hit { word: string; range: Range; node: Text; start: number; field: Fi
     } catch {
       res = { ok: false, error: "lookup failed" };
     }
-    if (!res.ok) return showPopup(x, y, { kind: "error", word: w.word, message: res.error });
-    const { lookup } = res;
-    const knew = async () => {
-      let undone: UndoResult;
-      try {
-        undone = await chrome.runtime.sendMessage({ type: "undo", lookupId: lookup.lookupId });
-      } catch {
-        undone = { ok: false, error: "undo failed" };
-      }
-      if (undone?.ok) closePopup();
-      else showPopup(x, y, { kind: "error", word: w.word, message: undone?.error ?? "undo failed" });
-    };
-    showPopup(x, y, { kind: "result", word: w.word, lookup }, knew);
+    showPopup(x, y, res.ok ? { kind: "result", word: w.word, lookup: res.lookup } : { kind: "error", word: w.word, message: res.error });
   }, true);
 
   addEventListener("pagehide", closePopup);

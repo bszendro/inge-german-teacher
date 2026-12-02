@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { TOKEN_HEADER, type CaptureRequest, type CaptureResponse, type LookupRequest } from "@inge/shared";
 import { migrate, upsertArticle } from "./db.ts";
 import { LlmError, type LlmGateway } from "./llm.ts";
-import { lookup, LookupRejected, undoLookup } from "./lookup.ts";
+import { lookup, LookupRejected } from "./lookup.ts";
 
 export interface AppOptions { db: DatabaseSync; token: string; llm: LlmGateway; now?: () => Date }
 
@@ -61,20 +61,6 @@ export function createApp({ db, token, llm, now = () => new Date() }: AppOptions
       if (e instanceof LookupRejected) return c.json({ error: e.message }, e.status);
       console.warn("[inge] lookup failed:", (e as Error).message);
       return c.json({ error: e instanceof LlmError ? e.message : "lookup failed" }, 502);
-    }
-  });
-
-  app.post("/lookup/undo", async (c) => {
-    const body = await c.req.json().catch(() => null) as { lookupId?: unknown } | null;
-    const id = body?.lookupId;
-    if (typeof id !== "number" || !Number.isInteger(id)) return c.json({ error: "invalid undo request" }, 400);
-    try {
-      undoLookup(db, id);
-      return c.json({ ok: true });
-    } catch (e) {
-      if (e instanceof LookupRejected) return c.json({ error: e.message }, e.status);
-      console.warn("[inge] undo failed:", (e as Error).message);
-      return c.json({ error: "undo failed" }, 500);
     }
   });
 

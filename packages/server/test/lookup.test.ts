@@ -54,7 +54,7 @@ describe("POST /lookup", () => {
     newEntry("Riegel", "bolt (door)");
     const res = await look("Riegel");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ lookupId: 1, entryId: 1, lemma: "Riegel", gloss: "bolt (door)", content: content() });
+    expect(await res.json()).toEqual({ entryId: 1, lemma: "Riegel", gloss: "bolt (door)", content: content() });
     expect(JSON.parse(rows("SELECT content FROM entry")[0].content)).toEqual(content());
     expect(rows("SELECT * FROM entry")).toMatchObject([
       { lemma: "Riegel", gloss: "bolt (door)", state: "learning", interval_days: 1, due_at: "2026-03-11T08:00:00.000Z" },
@@ -180,7 +180,7 @@ describe("POST /lookup", () => {
     db.exec("UPDATE entry SET state='known', interval_days=30, due_at='2027-01-01T00:00:00.000Z'");
     clock = new Date("2026-04-01T12:00:00.000Z");
     const again = await look("Riegel");
-    expect(await again.json()).toEqual({ ...first, lookupId: 2 });
+    expect(await again.json()).toEqual(first);
     expect(calls).toHaveLength(2);
     expect(rows("SELECT * FROM occurrence")).toHaveLength(1);
     expect(rows("SELECT * FROM entry")).toMatchObject([{ state: "learning", interval_days: 1, due_at: "2026-04-02T12:00:00.000Z" }]);
@@ -221,66 +221,6 @@ describe("POST /lookup", () => {
 
   it("requires the token", async () => {
     const res = await app.request("/lookup", { method: "POST", body: "{}" });
-    expect(res.status).toBe(401);
-  });
-});
-
-describe("POST /lookup/undo", () => {
-  const undo = (lookupId: unknown) => req("/lookup/undo", { lookupId });
-  const known = () => db.exec("UPDATE entry SET state='known', interval_days=35, due_at='2027-01-01T00:00:00.000Z'");
-
-  it("removes an entry that the undone lookup created and that has nothing else", async () => {
-    newEntry("Riegel", "bolt (door)");
-    const { lookupId } = await (await look("Riegel")).json();
-    expect((await undo(lookupId)).status).toBe(200);
-    expect(rows("SELECT * FROM entry")).toHaveLength(0);
-    expect(rows("SELECT * FROM occurrence")).toHaveLength(0);
-  });
-
-  it("restores a known entry's state, interval and due date exactly", async () => {
-    newEntry("Riegel", "bolt (door)");
-    await look("Riegel");
-    known();
-    clock = new Date("2026-04-01T12:00:00.000Z");
-    replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "x", content: null }));
-    const { lookupId } = await (await look("Riegel", 1)).json();
-    expect((await undo(lookupId)).status).toBe(200);
-    expect(rows("SELECT * FROM entry")).toMatchObject([{ state: "known", interval_days: 35, due_at: "2027-01-01T00:00:00.000Z" }]);
-    expect(rows("SELECT * FROM occurrence")).toHaveLength(1);
-  });
-
-  it("keeps an entry that has other occurrences and restores its schedule", async () => {
-    newEntry("Riegel", "bolt (door)");
-    await look("Riegel");
-    replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "x", content: null }));
-    const { lookupId } = await (await look("Riegel", 1)).json();
-    await undo(lookupId);
-    expect(rows("SELECT * FROM entry")).toHaveLength(1);
-    expect(rows("SELECT * FROM occurrence")).toHaveLength(1);
-    expect(rows("SELECT * FROM occurrence")[0].offset).toBe(4);
-  });
-
-  it("undoes a repeat click answered from the stored result", async () => {
-    newEntry("Riegel", "bolt (door)");
-    await look("Riegel");
-    known();
-    const { lookupId } = await (await look("Riegel")).json();
-    await undo(lookupId);
-    expect(rows("SELECT * FROM entry")).toMatchObject([{ state: "known", interval_days: 35, due_at: "2027-01-01T00:00:00.000Z" }]);
-    expect(rows("SELECT * FROM occurrence")).toHaveLength(1);
-  });
-
-  it("rejects an unknown or already undone lookup id and a malformed body", async () => {
-    expect((await undo(99)).status).toBe(404);
-    expect((await undo("x")).status).toBe(400);
-    newEntry("Riegel", "bolt (door)");
-    const { lookupId } = await (await look("Riegel")).json();
-    await undo(lookupId);
-    expect((await undo(lookupId)).status).toBe(404);
-  });
-
-  it("requires the token", async () => {
-    const res = await app.request("/lookup/undo", { method: "POST", body: JSON.stringify({ lookupId: 1 }) });
     expect(res.status).toBe(401);
   });
 });

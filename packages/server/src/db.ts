@@ -31,19 +31,6 @@ export function migrate(db: DatabaseSync): void {
       sentence TEXT NOT NULL,
       at TEXT NOT NULL,
       source TEXT NOT NULL CHECK (source IN ('lookup'))
-    );
-    -- One row per lookup: what it touched and the entry's schedule before it, so it can be undone.
-    -- prev_* are NULL when the lookup created the entry; occurrence_id is NULL for a repeat click.
-    CREATE TABLE IF NOT EXISTS lookup (
-      id INTEGER PRIMARY KEY,
-      entry_id INTEGER NOT NULL,
-      occurrence_id INTEGER,
-      prev_state TEXT,
-      prev_interval_days INTEGER,
-      prev_due_at TEXT,
-      next_state TEXT,
-      next_interval_days INTEGER,
-      next_due_at TEXT
     )`);
   // Databases created before the popup content existed.
   const cols = db.prepare("PRAGMA table_info(entry)").all() as Array<{ name: string }>;
