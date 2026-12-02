@@ -1,0 +1,19 @@
+[
+  {
+    "urlPattern": "^https://jobgether\\.com/offer/",
+    "fields": [
+      { "name": "title", "selector": "body > div.md\\:h-\\[77px\\].static.md\\:fixed.bottom-0.md\\:top-\\[77px\\].w-full.bg-white.z-40.md\\:shadow-md.md\\:mx-0 > div > div.mx-auto.right-0.z-10.flex.items-center.gap-4.md\\:static.md\\:px-0.md\\:py-0.md\\:z-auto.md\\:bg-transparent > div.flex.flex-col.justify-between.h-full > div.flex.items-center.gap-1.md\\:min-w-\\[500px\\].\\32 xl\\:min-w-\\[700px\\] > h1" },
+      { "name": "description", "selector": "#information > div.grid.grid-cols-1.sm\\:grid-cols-2.md\\:grid-cols-\\[600px_288px\\].xl\\:grid-cols-\\[1fr_350px\\].gap-6.h-full > div > div.bg-white.rounded-xl.p-6.border" }
+    ],
+    "endpoint": "http://localhost:8787/ingest",
+    "lookupEndpoint": "http://localhost:8787/lookup"
+  },
+  {
+    "urlPattern": "^https://www\\.watson\\.ch/",
+    "fields": [
+      { "name": "article", "selectors": ["h2.watson-snippet__title", "div.watson-snippet__lead", "p.watson-snippet__text"] }
+    ],
+    "endpoint": "http://localhost:8787/ingest",
+    "lookupEndpoint": "http://localhost:8787/lookup"
+  }
+]
