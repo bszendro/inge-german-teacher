@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Inge",
+  "version": "0.1.0",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "Capture article for Inge" },
+  "options_page": "options.html",
+  "commands": {
+    "quiz": {
+      "suggested_key": { "default": "Alt+Shift+Q" },
+      "description": "Capture this article for Inge (quiz)"
+    }
+  }
+}

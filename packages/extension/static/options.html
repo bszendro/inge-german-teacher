@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Inge options</title>
+<style>
+  body { font: 14px system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }
+  label { display: block; margin-top: 1rem; font-weight: 600; }
+  input, textarea { width: 100%; box-sizing: border-box; font: 13px ui-monospace, monospace; }
+  textarea { height: 22rem; }
+  #status.ok { color: #2e7d32; } #status.err { color: #c62828; white-space: pre-wrap; }
+</style></head><body>
+<h1>Inge</h1>
+<label for="token">Server token</label>
+<input id="token" autocomplete="off" spellcheck="false">
+<label for="sites">Sites (JSON: urlPattern regex, variant "DE"|"CH", fields with name + selectors)</label>
+<textarea id="sites" spellcheck="false"></textarea>
+<p><button id="save">Save</button> <span id="status" role="status"></span></p>
+<script src="options-page.js"></script>
+</body></html>
