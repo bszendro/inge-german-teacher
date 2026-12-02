@@ -1,10 +1,20 @@
 import { Hono } from "hono";
 import { timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { TOKEN_HEADER, type CaptureRequest, type CaptureResponse } from "@inge/shared";
+import { TOKEN_HEADER, type CaptureRequest, type CaptureResponse, type LookupRequest } from "@inge/shared";
 import { migrate, upsertArticle } from "./db.ts";
+import { LlmError, type LlmGateway } from "./llm.ts";
+import { lookup, LookupRejected } from "./lookup.ts";
 
-export interface AppOptions { db: DatabaseSync; token: string }
+export interface AppOptions { db: DatabaseSync; token: string; llm: LlmGateway; now?: () => Date }
+
+function parseLookup(body: unknown): LookupRequest | null {
+  if (typeof body !== "object" || body === null) return null;
+  const b = body as Record<string, unknown>;
+  if (typeof b.url !== "string" || typeof b.field !== "string" || typeof b.word !== "string") return null;
+  if (typeof b.offset !== "number" || !Number.isInteger(b.offset) || b.offset < 0) return null;
+  return { url: b.url, field: b.field, offset: b.offset, word: b.word };
+}
 
 function tokenMatches(given: string | undefined, expected: string): boolean {
   if (!given) return false;
@@ -25,7 +35,7 @@ function parseCapture(body: unknown): CaptureRequest | null {
   return { url: b.url, title: b.title, variant: b.variant, fields: fields as Record<string, string> };
 }
 
-export function createApp({ db, token }: AppOptions) {
+export function createApp({ db, token, llm, now = () => new Date() }: AppOptions) {
   migrate(db);
   const app = new Hono();
 
@@ -40,6 +50,18 @@ export function createApp({ db, token }: AppOptions) {
     if (!body) return c.json({ error: "invalid capture request" }, 400);
     const result: CaptureResponse = upsertArticle(db, body);
     return c.json(result);
+  });
+
+  app.post("/lookup", async (c) => {
+    const body = parseLookup(await c.req.json().catch(() => null));
+    if (!body) return c.json({ error: "invalid lookup request" }, 400);
+    try {
+      return c.json(await lookup(db, llm, now(), body));
+    } catch (e) {
+      if (e instanceof LookupRejected) return c.json({ error: e.message }, e.status);
+      console.warn("[inge] lookup failed:", (e as Error).message);
+      return c.json({ error: e instanceof LlmError ? e.message : "lookup failed" }, 502);
+    }
   });
 
   return app;

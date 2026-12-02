@@ -10,6 +10,26 @@ export function migrate(db: DatabaseSync): void {
       variant TEXT NOT NULL CHECK (variant IN ('DE','CH')),
       fields TEXT NOT NULL,
       captured_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS entry (
+      id INTEGER PRIMARY KEY,
+      lemma TEXT NOT NULL,
+      gloss TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('learning','known')),
+      interval_days INTEGER NOT NULL,
+      due_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS entry_lemma ON entry (lemma);
+    CREATE TABLE IF NOT EXISTS occurrence (
+      id INTEGER PRIMARY KEY,
+      entry_id INTEGER NOT NULL REFERENCES entry (id),
+      article_id INTEGER NOT NULL REFERENCES article (id),
+      field TEXT NOT NULL,
+      offset INTEGER NOT NULL,
+      sentence TEXT NOT NULL,
+      at TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('lookup'))
     )`);
 }
 

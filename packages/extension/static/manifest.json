@@ -7,6 +7,9 @@
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_title": "Capture article for Inge" },
   "options_page": "options.html",
+  "content_scripts": [
+    { "matches": ["http://*/*", "https://*/*"], "js": ["lookup.js"], "run_at": "document_idle" }
+  ],
   "commands": {
     "quiz": {
       "suggested_key": { "default": "Alt+Shift+Q" },

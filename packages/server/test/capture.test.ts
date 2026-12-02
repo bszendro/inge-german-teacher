@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { createApp } from "../src/app.ts";
+import { createGateway } from "../src/llm.ts";
 import { TOKEN_HEADER, type CaptureRequest } from "@inge/shared";
 
 const TOKEN = "secret";
@@ -23,7 +24,7 @@ const post = (body: unknown, token: string | null = TOKEN) =>
 
 beforeEach(() => {
   db = new DatabaseSync(":memory:");
-  app = createApp({ db, token: TOKEN });
+  app = createApp({ db, token: TOKEN, llm: createGateway({ complete: async () => "{}" }, { findLemma: "m", resolveMeaning: "m" }) });
 });
 
 describe("POST /capture", () => {

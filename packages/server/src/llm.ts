@@ -1,0 +1,111 @@
+// LLM gateway: two typed tasks over a text transport. Every reply is parsed and checked against
+// a schema; an invalid reply is retried once, then becomes an LlmError. The transport is the seam:
+// ClaudeTransport talks to the API, tests use a fake.
+import type { Variant } from "@inge/shared";
+import type { LookupContext } from "./context.ts";
+
+export type Task = "findLemma" | "resolveMeaning";
+export interface LlmRequest { task: Task; model: string; system: string; user: string }
+export interface LlmTransport { complete(req: LlmRequest): Promise<string> }
+
+export class LlmError extends Error {}
+
+export interface Candidate { entryId: number; gloss: string; sentence: string }
+export type MeaningResolution = { entryId: number | null; gloss: string; translation: string };
+
+export interface LlmGateway {
+  findLemma(ctx: LookupContext, word: string, variant: Variant): Promise<string>;
+  resolveMeaning(ctx: LookupContext, word: string, lemma: string, variant: Variant, candidates: Candidate[]): Promise<MeaningResolution>;
+}
+
+export interface Models { findLemma: string; resolveMeaning: string }
+
+const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+
+function parseJson(reply: string): unknown {
+  const body = reply.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  try { return JSON.parse(body); } catch { throw new Error("reply is not valid JSON"); }
+}
+
+export function createGateway(transport: LlmTransport, models: Models): LlmGateway {
+  async function ask<T>(req: LlmRequest, check: (v: unknown) => T): Promise<T> {
+    let problem = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const reply = await transport.complete(req); // transport failures are not retried here
+      try { return check(parseJson(reply)); }
+      catch (e) { problem = (e as Error).message; }
+    }
+    throw new LlmError(`invalid LLM reply for ${req.task}: ${problem}`);
+  }
+
+  const common = (v: Variant) =>
+    `The text is written in ${v === "CH" ? "Swiss Standard German (no ß)" : "German Standard German"}. Reply with a single JSON object and nothing else.`;
+  const ctxText = (c: LookupContext, word: string) =>
+    `Article title: ${c.title}\nParagraph:\n${c.paragraph}\nSentence (the word is marked with «»):\n${c.markedSentence}\nWord: ${word}`;
+
+  return {
+    findLemma(ctx, word, variant) {
+      return ask(
+        {
+          task: "findLemma", model: models.findLemma,
+          system: `You find the lemma of a German word in context. Give the dictionary form with inflection, conjugation and word order removed (separable verb "fängt … an" → "anfangen"). If the word is part of a fixed multi-word expression, give that whole expression in base form (e.g. "in Betrieb nehmen"). ${common(variant)} Format: {"lemma": "..."}`,
+          user: ctxText(ctx, word),
+        },
+        (v) => {
+          const lemma = (v as { lemma?: unknown } | null)?.lemma;
+          if (!nonEmpty(lemma)) throw new Error("missing lemma");
+          return lemma.trim();
+        },
+      );
+    },
+    resolveMeaning(ctx, word, lemma, variant, candidates) {
+      const known = candidates.length
+        ? candidates.map((c) => `- id ${c.entryId}: "${c.gloss}" (e.g. "${c.sentence}")`).join("\n")
+        : "(none)";
+      return ask(
+        {
+          task: "resolveMeaning", model: models.resolveMeaning,
+          system: `You decide which meaning of a German lemma a word has in context. If one of the existing entries has the same meaning, return its id. Otherwise return null and give a short English gloss naming the new meaning (like "bolt (door)"). Always give a short English translation of the word as used in this sentence. ${common(variant)} Format: {"entryId": <id or null>, "gloss": "...", "translation": "..."}`,
+          user: `${ctxText(ctx, word)}\nLemma: ${lemma}\nExisting entries:\n${known}`,
+        },
+        (v) => {
+          const o = (v ?? {}) as Record<string, unknown>;
+          if (!nonEmpty(o.gloss)) throw new Error("missing gloss");
+          if (!nonEmpty(o.translation)) throw new Error("missing translation");
+          if (o.entryId !== null && !candidates.some((c) => c.entryId === o.entryId))
+            throw new Error("entryId is neither null nor an existing entry");
+          return { entryId: o.entryId as number | null, gloss: o.gloss.trim(), translation: o.translation.trim() };
+        },
+      );
+    },
+  };
+}
+
+export class ClaudeTransport implements LlmTransport {
+  constructor(private apiKey: string, private fetchImpl: typeof fetch = fetch) {}
+  async complete(req: LlmRequest): Promise<string> {
+    const res = await this.fetchImpl("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": this.apiKey, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ model: req.model, max_tokens: 400, system: req.system, messages: [{ role: "user", content: req.user }] }),
+    });
+    if (!res.ok) throw new LlmError(`Claude API error ${res.status}`);
+    const data = (await res.json()) as { content?: Array<{ type: string; text?: string }> };
+    const text = data.content?.find((b) => b.type === "text")?.text;
+    if (!text) throw new LlmError("Claude API returned no text");
+    return text;
+  }
+}
+
+/** Reads ANTHROPIC_API_KEY and optional INGE_MODEL_FIND_LEMMA / INGE_MODEL_RESOLVE_MEANING. */
+export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): LlmGateway {
+  const key = env.ANTHROPIC_API_KEY;
+  if (!key) {
+    const fail = async (): Promise<never> => { throw new LlmError("ANTHROPIC_API_KEY is not set on the Inge server"); };
+    return { findLemma: fail, resolveMeaning: fail };
+  }
+  return createGateway(new ClaudeTransport(key), {
+    findLemma: env.INGE_MODEL_FIND_LEMMA ?? "claude-haiku-5-5",
+    resolveMeaning: env.INGE_MODEL_RESOLVE_MEANING ?? "claude-haiku-5-5",
+  });
+}

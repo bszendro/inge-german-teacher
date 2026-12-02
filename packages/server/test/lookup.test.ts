@@ -1,0 +1,151 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { createApp } from "../src/app.ts";
+import { createGateway, type LlmRequest } from "../src/llm.ts";
+import { TOKEN_HEADER } from "@inge/shared";
+
+const TOKEN = "t";
+const URL1 = "https://www.watson.ch/a";
+const TEXT = "Der Riegel klemmt. Er isst einen Riegel. Das Spiel fängt gleich an.";
+
+let db: DatabaseSync;
+let app: ReturnType<typeof createApp>;
+let clock: Date;
+let replies: string[]; // scripted replies, consumed in order
+let calls: LlmRequest[];
+
+const json = (v: unknown) => JSON.stringify(v);
+const req = (path: string, body: unknown) =>
+  app.request(path, { method: "POST", headers: { "content-type": "application/json", [TOKEN_HEADER]: TOKEN }, body: JSON.stringify(body) });
+const look = (word: string, nth = 0, url = URL1) => {
+  let offset = -1;
+  for (let i = 0; i <= nth; i++) offset = TEXT.indexOf(word, offset + 1);
+  return req("/lookup", { url, field: "article", offset, word });
+};
+const rows = (sql: string) => db.prepare(sql).all() as Array<Record<string, any>>;
+
+beforeEach(async () => {
+  db = new DatabaseSync(":memory:");
+  clock = new Date("2026-03-10T08:00:00.000Z");
+  replies = [];
+  calls = [];
+  const llm = createGateway(
+    { complete: async (r) => { calls.push(r); const x = replies.shift(); if (x === undefined) throw new Error("no scripted reply"); return x; } },
+    { findLemma: "haiku-a", resolveMeaning: "haiku-b" },
+  );
+  app = createApp({ db, token: TOKEN, llm, now: () => clock });
+  await req("/capture", { url: URL1, title: "T", variant: "CH", fields: { article: TEXT } });
+});
+
+const newEntry = (lemma: string, gloss: string, translation = gloss) => {
+  replies.push(json({ lemma }), json({ entryId: null, gloss, translation }));
+};
+
+describe("POST /lookup", () => {
+  it("creates a learning entry due tomorrow with one occurrence", async () => {
+    newEntry("Riegel", "bolt (door)", "bolt");
+    const res = await look("Riegel");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ entryId: 1, lemma: "Riegel", gloss: "bolt (door)", translation: "bolt" });
+    expect(rows("SELECT * FROM entry")).toMatchObject([
+      { lemma: "Riegel", gloss: "bolt (door)", state: "learning", interval_days: 1, due_at: "2026-03-11T08:00:00.000Z" },
+    ]);
+    expect(rows("SELECT * FROM occurrence")).toMatchObject([
+      { entry_id: 1, article_id: 1, field: "article", offset: 4, sentence: "Der «Riegel» klemmt.", at: "2026-03-10T08:00:00.000Z", source: "lookup" },
+    ]);
+  });
+
+  it("sends the marked sentence and variant to the LLM, with the configured models", async () => {
+    newEntry("Riegel", "bolt (door)");
+    await look("Riegel");
+    expect(calls.map((c) => c.model)).toEqual(["haiku-a", "haiku-b"]);
+    expect(calls[0].user).toContain("Der «Riegel» klemmt.");
+    expect(calls[0].system).toContain("Swiss");
+    expect(calls[1].user).toContain("Lemma: Riegel");
+  });
+
+  it("adds an occurrence to the same entry when the same meaning is looked up again", async () => {
+    newEntry("Riegel", "bolt (door)");
+    await look("Riegel");
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "ignored", translation: "bolt" }));
+    const res = await look("Riegel");
+    expect(await res.json()).toMatchObject({ entryId: 1, gloss: "bolt (door)" });
+    expect(rows("SELECT * FROM entry")).toHaveLength(1);
+    expect(rows("SELECT * FROM occurrence")).toHaveLength(2);
+    // the candidate list offered to the LLM carried the gloss and an occurrence sentence
+    expect(calls[3].user).toContain('id 1: "bolt (door)" (e.g. "Der «Riegel» klemmt.")');
+  });
+
+  it("creates a new entry for the same lemma in a different meaning", async () => {
+    newEntry("Riegel", "bolt (door)");
+    await look("Riegel");
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: null, gloss: "bar (chocolate)", translation: "bar" }));
+    const res = await look("Riegel", 1);
+    expect(await res.json()).toMatchObject({ entryId: 2, gloss: "bar (chocolate)" });
+    expect(rows("SELECT lemma FROM entry")).toHaveLength(2);
+  });
+
+  it("puts a known entry back to learning with a 1-day interval", async () => {
+    newEntry("Riegel", "bolt (door)");
+    await look("Riegel");
+    db.exec("UPDATE entry SET state='known', interval_days=30, due_at='2027-01-01T00:00:00.000Z'");
+    clock = new Date("2026-04-01T12:00:00.000Z");
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "x", translation: "bolt" }));
+    await look("Riegel");
+    expect(rows("SELECT * FROM entry")).toMatchObject([
+      { state: "learning", interval_days: 1, due_at: "2026-04-02T12:00:00.000Z" },
+    ]);
+  });
+
+  it("finds the lemma of a separable verb", async () => {
+    newEntry("anfangen", "to begin");
+    const res = await look("fängt");
+    expect(await res.json()).toMatchObject({ lemma: "anfangen" });
+  });
+
+  it("rejects an offset/word mismatch without calling the LLM", async () => {
+    const res = await req("/lookup", { url: URL1, field: "article", offset: 5, word: "Riegel" });
+    expect(res.status).toBe(409);
+    expect(calls).toHaveLength(0);
+    expect(rows("SELECT * FROM entry")).toHaveLength(0);
+  });
+
+  it("reports an article that was not captured", async () => {
+    const res = await look("Riegel", 0, "https://example.com/other");
+    expect(res.status).toBe(404);
+  });
+
+  it("rejects an unknown field and a malformed body", async () => {
+    expect((await req("/lookup", { url: URL1, field: "nope", offset: 0, word: "Der" })).status).toBe(400);
+    expect((await req("/lookup", { url: URL1 })).status).toBe(400);
+  });
+
+  it("retries an invalid LLM reply once and then succeeds", async () => {
+    replies.push("not json", json({ lemma: "Riegel" }), json({ entryId: null, gloss: "bolt (door)", translation: "bolt" }));
+    const res = await look("Riegel");
+    expect(res.status).toBe(200);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("returns an error when the LLM reply is invalid twice, and records nothing", async () => {
+    replies.push(json({ lemma: "" }), json({ wrong: true }));
+    const res = await look("Riegel");
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toContain("invalid LLM reply");
+    expect(calls).toHaveLength(2);
+    expect(rows("SELECT * FROM entry")).toHaveLength(0);
+  });
+
+  it("treats a meaning that points at an unknown entry as an invalid reply", async () => {
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: 99, gloss: "x", translation: "x" }),
+      json({ entryId: null, gloss: "bolt (door)", translation: "bolt" }));
+    const res = await look("Riegel");
+    expect(res.status).toBe(200);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("requires the token", async () => {
+    const res = await app.request("/lookup", { method: "POST", body: "{}" });
+    expect(res.status).toBe(401);
+  });
+});
