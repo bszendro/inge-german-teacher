@@ -8,3 +8,6 @@ Personal German vocabulary teacher. See `GLOSSARY.md`.
 - Extension options page: paste the token and the site list, e.g.
   `[{"urlPattern":"^https://www\\.watson\\.ch/","variant":"CH","fields":[{"name":"article","selectors":["h2.watson-snippet__title","p.watson-snippet__text"]}]}]`
 - Hotkey Alt+Shift+Q (or toolbar button) captures the article; badge shows OK or ERR.
+
+## Run the server on the same machine as Chrome
+The extension talks to `127.0.0.1:8787`, which is Chrome's own loopback. Start the server directly on the host that runs Chrome (Node 26). If it runs inside a container or VM, the connection from Chrome is reset or refused, because the container's loopback is not the host's. Publishing the port would need the server to bind `0.0.0.0`, which Inge deliberately does not do.

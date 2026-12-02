@@ -1,0 +1,9 @@
+[
+  {
+    "urlPattern": "^https://www\\.watson\\.ch/",
+    "fields": [
+      { "name": "article", "selectors": ["h2.watson-snippet__title", "div.watson-snippet__lead", "p.watson-snippet__text"] }
+    ],
+    "variant": "CH"
+  }
+]
