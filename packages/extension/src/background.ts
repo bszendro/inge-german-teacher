@@ -23,7 +23,7 @@ async function capture(tab: chrome.tabs.Tab) {
       func: (specs: FieldSpec[]) => window.__ingeCapture!(specs),
       args: [site.fields],
     });
-    if (!result) throw new Error("page returned no result");
+    if (!result) throw new Error("tab returned no result");
     if (result.missing.length) throw new Error(`missing fields: ${result.missing.join(", ")}`);
 
     const req: CaptureRequest = { url: result.url, title: result.title, variant: site.variant, fields: result.fields };
