@@ -37,16 +37,25 @@ beforeEach(async () => {
   await req("/capture", { url: URL1, title: "T", variant: "CH", fields: { article: TEXT } });
 });
 
-const newEntry = (lemma: string, gloss: string, translation = gloss) => {
-  replies.push(json({ lemma }), json({ entryId: null, gloss, translation }));
+const content = (over: Record<string, unknown> = {}) => ({
+  grammar: { article: "der", plural: "Riegel", separablePrefix: null },
+  variant: "common",
+  otherVariant: null,
+  thisMeaning: { english: "bolt", englishExamples: ["The bolt is stuck.", "Slide the bolt."], hungarian: "retesz", hungarianExample: "A retesz elakadt." },
+  otherMeanings: [{ english: "bar", example: "He eats a chocolate bar." }, { english: "row", example: "A row of seats." }],
+  ...over,
+});
+const newEntry = (lemma: string, gloss: string, over: Record<string, unknown> = {}) => {
+  replies.push(json({ lemma }), json({ entryId: null, gloss, content: content(over) }));
 };
 
 describe("POST /lookup", () => {
   it("creates a learning entry due tomorrow with one occurrence", async () => {
-    newEntry("Riegel", "bolt (door)", "bolt");
+    newEntry("Riegel", "bolt (door)");
     const res = await look("Riegel");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ entryId: 1, lemma: "Riegel", gloss: "bolt (door)", translation: "bolt" });
+    expect(await res.json()).toEqual({ entryId: 1, lemma: "Riegel", gloss: "bolt (door)", content: content() });
+    expect(JSON.parse(rows("SELECT content FROM entry")[0].content)).toEqual(content());
     expect(rows("SELECT * FROM entry")).toMatchObject([
       { lemma: "Riegel", gloss: "bolt (door)", state: "learning", interval_days: 1, due_at: "2026-03-11T08:00:00.000Z" },
     ]);
@@ -67,8 +76,8 @@ describe("POST /lookup", () => {
   it("adds an occurrence to the same entry when the same meaning is looked up again", async () => {
     newEntry("Riegel", "bolt (door)");
     await look("Riegel");
-    replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "ignored", translation: "bolt" }));
-    const res = await look("Riegel");
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "ignored", content: null }));
+    const res = await look("Riegel", 1);
     expect(await res.json()).toMatchObject({ entryId: 1, gloss: "bolt (door)" });
     expect(rows("SELECT * FROM entry")).toHaveLength(1);
     expect(rows("SELECT * FROM occurrence")).toHaveLength(2);
@@ -79,7 +88,7 @@ describe("POST /lookup", () => {
   it("creates a new entry for the same lemma in a different meaning", async () => {
     newEntry("Riegel", "bolt (door)");
     await look("Riegel");
-    replies.push(json({ lemma: "Riegel" }), json({ entryId: null, gloss: "bar (chocolate)", translation: "bar" }));
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: null, gloss: "bar (chocolate)", content: content() }));
     const res = await look("Riegel", 1);
     expect(await res.json()).toMatchObject({ entryId: 2, gloss: "bar (chocolate)" });
     expect(rows("SELECT lemma FROM entry")).toHaveLength(2);
@@ -90,7 +99,7 @@ describe("POST /lookup", () => {
     await look("Riegel");
     db.exec("UPDATE entry SET state='known', interval_days=30, due_at='2027-01-01T00:00:00.000Z'");
     clock = new Date("2026-04-01T12:00:00.000Z");
-    replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "x", translation: "bolt" }));
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "x", content: null }));
     await look("Riegel");
     expect(rows("SELECT * FROM entry")).toMatchObject([
       { state: "learning", interval_days: 1, due_at: "2026-04-02T12:00:00.000Z" },
@@ -121,7 +130,7 @@ describe("POST /lookup", () => {
   });
 
   it("retries an invalid LLM reply once and then succeeds", async () => {
-    replies.push("not json", json({ lemma: "Riegel" }), json({ entryId: null, gloss: "bolt (door)", translation: "bolt" }));
+    replies.push("not json", json({ lemma: "Riegel" }), json({ entryId: null, gloss: "bolt (door)", content: content() }));
     const res = await look("Riegel");
     expect(res.status).toBe(200);
     expect(calls).toHaveLength(3);
@@ -137,11 +146,77 @@ describe("POST /lookup", () => {
   });
 
   it("treats a meaning that points at an unknown entry as an invalid reply", async () => {
-    replies.push(json({ lemma: "Riegel" }), json({ entryId: 99, gloss: "x", translation: "x" }),
-      json({ entryId: null, gloss: "bolt (door)", translation: "bolt" }));
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: 99, gloss: "x", content: null }),
+      json({ entryId: null, gloss: "bolt (door)", content: content() }));
     const res = await look("Riegel");
     expect(res.status).toBe(200);
     expect(calls).toHaveLength(3);
+  });
+
+  it("serves cached content for an existing entry without asking for it again", async () => {
+    newEntry("Riegel", "bolt (door)");
+    await look("Riegel");
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "bolt (door)", content: null }));
+    const res = await look("Riegel", 1);
+    expect(((await res.json()) as any).content).toEqual(content());
+    expect(rows("SELECT content FROM entry")).toHaveLength(1);
+    expect(JSON.parse(rows("SELECT content FROM entry")[0].content)).toEqual(content());
+  });
+
+  it("asks for content again when a matched legacy entry has none stored", async () => {
+    newEntry("Riegel", "bolt (door)");
+    await look("Riegel");
+    db.exec("UPDATE entry SET content = NULL");
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "x", content: null }), json({ entryId: 1, gloss: "x", content: content() }));
+    const res = await look("Riegel", 1);
+    expect(res.status).toBe(200);
+    expect(calls[3].user).toContain("[no content stored]");
+    expect(rows("SELECT content FROM entry")[0].content).not.toBeNull();
+  });
+
+  it("answers a repeat click at the same offset from the stored result", async () => {
+    newEntry("Riegel", "bolt (door)");
+    const first = await (await look("Riegel")).json();
+    db.exec("UPDATE entry SET state='known', interval_days=30, due_at='2027-01-01T00:00:00.000Z'");
+    clock = new Date("2026-04-01T12:00:00.000Z");
+    const again = await look("Riegel");
+    expect(await again.json()).toEqual(first);
+    expect(calls).toHaveLength(2);
+    expect(rows("SELECT * FROM occurrence")).toHaveLength(1);
+    expect(rows("SELECT * FROM entry")).toMatchObject([{ state: "learning", interval_days: 1, due_at: "2026-04-02T12:00:00.000Z" }]);
+  });
+
+  it("stores the variant tag and the other variant's equivalent", async () => {
+    newEntry("Velo", "bicycle", { variant: "CH", otherVariant: "Fahrrad" });
+    const res = await look("Riegel");
+    expect(((await res.json()) as any).content).toMatchObject({ variant: "CH", otherVariant: "Fahrrad" });
+  });
+
+  describe("schema check rejects incomplete content", () => {
+    const bad: Array<[string, (c: any) => void]> = [
+      ["no Hungarian example", (c) => { delete c.thisMeaning.hungarianExample; }],
+      ["no Hungarian translation", (c) => { c.thisMeaning.hungarian = " "; }],
+      ["one English example", (c) => { c.thisMeaning.englishExamples = ["only one"]; }],
+      ["variant-specific without the other variant", (c) => { c.variant = "CH"; c.otherVariant = null; }],
+      ["unknown variant", (c) => { c.variant = "AT"; }],
+      ["no grammar", (c) => { delete c.grammar; }],
+      ["other meaning without example", (c) => { c.otherMeanings = [{ english: "bar" }]; }],
+      ["no otherMeanings list", (c) => { delete c.otherMeanings; }],
+    ];
+    for (const [name, mutate] of bad) {
+      it(name, async () => {
+        const c = content();
+        mutate(c);
+        replies.push(json({ lemma: "Riegel" }), json({ entryId: null, gloss: "g", content: c }), json({ entryId: null, gloss: "g", content: c }));
+        const res = await look("Riegel");
+        expect(res.status).toBe(502);
+        expect(rows("SELECT * FROM entry")).toHaveLength(0);
+      });
+    }
+    it("accepts a word with no other meanings", async () => {
+      newEntry("Riegel", "bolt (door)", { otherMeanings: [] });
+      expect((await look("Riegel")).status).toBe(200);
+    });
   });
 
   it("requires the token", async () => {

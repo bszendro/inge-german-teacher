@@ -18,7 +18,8 @@ export function migrate(db: DatabaseSync): void {
       state TEXT NOT NULL CHECK (state IN ('learning','known')),
       interval_days INTEGER NOT NULL,
       due_at TEXT NOT NULL,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      content TEXT
     );
     CREATE INDEX IF NOT EXISTS entry_lemma ON entry (lemma);
     CREATE TABLE IF NOT EXISTS occurrence (
@@ -31,6 +32,9 @@ export function migrate(db: DatabaseSync): void {
       at TEXT NOT NULL,
       source TEXT NOT NULL CHECK (source IN ('lookup'))
     )`);
+  // Databases created before the popup content existed.
+  const cols = db.prepare("PRAGMA table_info(entry)").all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === "content")) db.exec("ALTER TABLE entry ADD COLUMN content TEXT");
 }
 
 /** The same URL is always the same article; its text is replaced only if it changed. */

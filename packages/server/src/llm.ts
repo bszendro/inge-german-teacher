@@ -1,7 +1,7 @@
 // LLM gateway: two typed tasks over a text transport. Every reply is parsed and checked against
 // a schema; an invalid reply is retried once, then becomes an LlmError. The transport is the seam:
 // ClaudeTransport talks to the API, tests use a fake.
-import type { Variant } from "@inge/shared";
+import type { EntryContent, Variant } from "@inge/shared";
 import type { LookupContext } from "./context.ts";
 
 export type Task = "findLemma" | "resolveMeaning";
@@ -10,8 +10,9 @@ export interface LlmTransport { complete(req: LlmRequest): Promise<string> }
 
 export class LlmError extends Error {}
 
-export interface Candidate { entryId: number; gloss: string; sentence: string }
-export type MeaningResolution = { entryId: number | null; gloss: string; translation: string };
+export interface Candidate { entryId: number; gloss: string; sentence: string; hasContent: boolean }
+/** `content` is present when a new meaning is created, or when the matched entry has none stored yet. */
+export type MeaningResolution = { entryId: number | null; gloss: string; content: EntryContent | null };
 
 export interface LlmGateway {
   findLemma(ctx: LookupContext, word: string, variant: Variant): Promise<string>;
@@ -26,6 +27,51 @@ function parseJson(reply: string): unknown {
   const body = reply.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   try { return JSON.parse(body); } catch { throw new Error("reply is not valid JSON"); }
 }
+
+const strOrNull = (v: unknown, what: string): string | null => {
+  if (v === null || v === undefined) return null;
+  if (!nonEmpty(v)) throw new Error(`invalid ${what}`);
+  return v.trim();
+};
+const need = (v: unknown, what: string): string => {
+  if (!nonEmpty(v)) throw new Error(`missing ${what}`);
+  return v.trim();
+};
+
+/** Schema check for the popup content; throws on any missing required part. */
+export function checkContent(v: unknown): EntryContent {
+  const o = (v ?? {}) as Record<string, any>;
+  const g = (o.grammar ?? {}) as Record<string, unknown>;
+  if (typeof o.grammar !== "object" || o.grammar === null) throw new Error("missing grammar");
+  if (o.variant !== "common" && o.variant !== "DE" && o.variant !== "CH") throw new Error("variant must be common, DE or CH");
+  const otherVariant = strOrNull(o.otherVariant, "otherVariant");
+  if (o.variant !== "common" && otherVariant === null) throw new Error("missing otherVariant for a variant-specific word");
+  const t = (o.thisMeaning ?? {}) as Record<string, unknown>;
+  const ex = t.englishExamples;
+  if (!Array.isArray(ex) || ex.length < 2 || !ex.every(nonEmpty)) throw new Error("need at least two English examples for this meaning");
+  if (!Array.isArray(o.otherMeanings)) throw new Error("missing otherMeanings (use [] if none)");
+  return {
+    grammar: {
+      article: strOrNull(g.article, "grammar.article"),
+      plural: strOrNull(g.plural, "grammar.plural"),
+      separablePrefix: strOrNull(g.separablePrefix, "grammar.separablePrefix"),
+    },
+    variant: o.variant,
+    otherVariant: o.variant === "common" ? null : otherVariant,
+    thisMeaning: {
+      english: need(t.english, "English translation"),
+      englishExamples: (ex as string[]).map((x) => x.trim()),
+      hungarian: need(t.hungarian, "Hungarian translation"),
+      hungarianExample: need(t.hungarianExample, "Hungarian example"),
+    },
+    otherMeanings: o.otherMeanings.map((m: any) => ({
+      english: need(m?.english, "other meaning translation"),
+      example: need(m?.example, "other meaning example"),
+    })),
+  };
+}
+
+const CONTENT_FORMAT = `"content": {"grammar": {"article": "der|die|das or null", "plural": "plural form or null", "separablePrefix": "e.g. an, or null"}, "variant": "common|DE|CH", "otherVariant": "the other variant's equivalent, required unless variant is common, else null", "thisMeaning": {"english": "...", "englishExamples": ["...", "..."], "hungarian": "...", "hungarianExample": "..."}, "otherMeanings": [{"english": "...", "example": "..."}]}`;
 
 export function createGateway(transport: LlmTransport, models: Models): LlmGateway {
   async function ask<T>(req: LlmRequest, check: (v: unknown) => T): Promise<T> {
@@ -60,21 +106,23 @@ export function createGateway(transport: LlmTransport, models: Models): LlmGatew
     },
     resolveMeaning(ctx, word, lemma, variant, candidates) {
       const known = candidates.length
-        ? candidates.map((c) => `- id ${c.entryId}: "${c.gloss}" (e.g. "${c.sentence}")`).join("\n")
+        ? candidates.map((c) => `- id ${c.entryId}: "${c.gloss}" (e.g. "${c.sentence}")${c.hasContent ? "" : " [no content stored]"}`).join("\n")
         : "(none)";
       return ask(
         {
           task: "resolveMeaning", model: models.resolveMeaning,
-          system: `You decide which meaning of a German lemma a word has in context. If one of the existing entries has the same meaning, return its id. Otherwise return null and give a short English gloss naming the new meaning (like "bolt (door)"). Always give a short English translation of the word as used in this sentence. ${common(variant)} Format: {"entryId": <id or null>, "gloss": "...", "translation": "..."}`,
+          system: `You decide which meaning of a German lemma a word has in context. If one of the existing entries has the same meaning, return its id. Otherwise return null and give a short English gloss naming the new meaning (like "bolt (door)"). Also give "content" describing that meaning for a learner: grammar (article/gender, plural, separable prefix where relevant), the variant tag ("common", or "DE"/"CH" if the word belongs to only one; then give the other variant's equivalent, e.g. Velo -> Fahrrad), this meaning's English translation with at least two English example sentences using it in this meaning, its Hungarian translation with one Hungarian example sentence using it in this meaning, and other meanings of the lemma (at least two if they exist, otherwise an empty list), each with an English translation and one English example sentence, no Hungarian. Include "content" when entryId is null, or when the matched entry is marked [no content stored]; otherwise set it to null. ${common(variant)} Format: {"entryId": <id or null>, "gloss": "...", ${CONTENT_FORMAT} or null}`,
           user: `${ctxText(ctx, word)}\nLemma: ${lemma}\nExisting entries:\n${known}`,
         },
         (v) => {
           const o = (v ?? {}) as Record<string, unknown>;
           if (!nonEmpty(o.gloss)) throw new Error("missing gloss");
-          if (!nonEmpty(o.translation)) throw new Error("missing translation");
           if (o.entryId !== null && !candidates.some((c) => c.entryId === o.entryId))
             throw new Error("entryId is neither null nor an existing entry");
-          return { entryId: o.entryId as number | null, gloss: o.gloss.trim(), translation: o.translation.trim() };
+          const matched = candidates.find((c) => c.entryId === o.entryId);
+          const needed = !matched || !matched.hasContent;
+          const content = needed ? checkContent(o.content) : null;
+          return { entryId: o.entryId as number | null, gloss: o.gloss.trim(), content };
         },
       );
     },
@@ -92,7 +140,7 @@ export class ClaudeTransport implements LlmTransport {
     const res = await this.fetchImpl("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": this.apiKey, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: req.model, max_tokens: 400, system: req.system, messages: [{ role: "user", content: req.user }] }),
+      body: JSON.stringify({ model: req.model, max_tokens: 1500, system: req.system, messages: [{ role: "user", content: req.user }] }),
     });
     if (!res.ok) throw new LlmError(`Claude API error ${res.status}`);
     const data = (await res.json()) as { content?: Array<{ type: string; text?: string }> };

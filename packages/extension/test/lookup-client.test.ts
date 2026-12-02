@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { lookupWord } from "../src/lookup-client.ts";
 
 const req = { url: "u", field: "article", offset: 0, word: "Hund" };
-const ok = { entryId: 1, lemma: "Hund", gloss: "dog", translation: "dog" };
+const ok = { entryId: 1, lemma: "Hund", gloss: "dog", content: {} };
 const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status });
 
 describe("lookupWord", () => {

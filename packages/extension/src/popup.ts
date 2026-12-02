@@ -1,11 +1,53 @@
 // The lookup popup: lives in a closed shadow root so page CSS can't touch it.
 // Closes on Esc or a click outside.
-import type { LookupResponse } from "@inge/shared";
+import type { EntryContent, LookupResponse } from "@inge/shared";
 
 export type PopupContent =
   | { kind: "loading"; word: string }
   | { kind: "result"; word: string; lookup: LookupResponse }
   | { kind: "error"; word: string; message: string };
+
+const FLAG = { DE: "🇩🇪", CH: "🇨🇭" } as const;
+
+/** Header line: article/gender, lemma, plural, separable prefix. */
+export function headline(l: LookupResponse): string {
+  const g = l.content.grammar;
+  return [g.article, l.lemma, g.plural ? `(pl. ${g.plural})` : "", g.separablePrefix ? `[sep. prefix: ${g.separablePrefix}-]` : ""]
+    .filter(Boolean).join(" ");
+}
+
+export function variantTag(c: EntryContent): string {
+  if (c.variant === "common") return "common";
+  return `${FLAG[c.variant]} ${c.variant === "DE" ? "Germany" : "Switzerland"}`
+    + (c.otherVariant ? ` — ${FLAG[c.variant === "DE" ? "CH" : "DE"]} ${c.otherVariant}` : "");
+}
+
+function resultSections(l: LookupResponse): HTMLElement[] {
+  const el = (tag: string, text: string, css = "") => {
+    const d = document.createElement(tag);
+    d.textContent = text;
+    d.style.cssText = css;
+    return d;
+  };
+  const muted = "color:#666;font-size:12px;";
+  const t = l.content.thisMeaning;
+  const out = [
+    el("b", headline(l), "display:block;font-size:16px"),
+    el("div", variantTag(l.content), muted),
+    el("div", `${l.gloss}`, "margin-top:6px;font-weight:600"),
+    el("div", `EN: ${t.english}`),
+    ...t.englishExamples.map((e) => el("div", `• ${e}`, muted)),
+    el("div", `HU: ${t.hungarian}`, "margin-top:4px"),
+    el("div", `• ${t.hungarianExample}`, muted),
+  ];
+  if (l.content.otherMeanings.length) {
+    out.push(el("div", "Other meanings", "margin-top:8px;font-weight:600"));
+    for (const m of l.content.otherMeanings) {
+      out.push(el("div", m.english), el("div", `• ${m.example}`, muted));
+    }
+  }
+  return out;
+}
 
 let host: HTMLElement | null = null;
 let cleanup: (() => void) | null = null;
@@ -36,7 +78,7 @@ export function showPopup(x: number, y: number, c: PopupContent) {
   };
   if (c.kind === "loading") box.append(line(c.word, true), line("…", false, true));
   else if (c.kind === "error") box.append(line(c.word, true), line(c.message));
-  else box.append(line(c.lookup.lemma, true), line(c.lookup.gloss), line(c.lookup.translation, false, true));
+  else box.append(...resultSections(c.lookup));
   root.append(box);
   document.documentElement.append(h);
   host = h;
