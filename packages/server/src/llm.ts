@@ -4,7 +4,7 @@
 import { CONTENT_VERSION, type EntryContent, type Variant } from "@inge/shared";
 import type { LookupContext } from "./context.ts";
 
-export type Task = "findLemma" | "resolveMeaning" | "writeQuestions" | "gradeAnswers";
+export type Task = "findLemma" | "resolveMeaning" | "findDueEntriesInArticle" | "writeQuestions" | "gradeAnswers";
 export interface LlmRequest { task: Task; model: string; system: string; user: string }
 export interface LlmTransport { complete(req: LlmRequest): Promise<string> }
 
@@ -13,6 +13,17 @@ export class LlmError extends Error {}
 export interface Candidate { entryId: number; gloss: string; sentence: string; hasContent: boolean }
 /** `content` is present when a new meaning is created, or when the matched entry has none stored yet. */
 export type MeaningResolution = { entryId: number | null; gloss: string; content: EntryContent | null };
+
+export interface FindDueEntriesInput {
+  title: string;
+  /** The whole article text. */
+  text: string;
+  variant: Variant;
+  /** Due entries, each with one of its occurrence sentences. */
+  entries: QuestionTarget[];
+}
+/** A due entry that appears in the article in the same meaning, and the article sentence the model quoted for it. */
+export interface DueMatch { entryId: number; sentence: string }
 
 export interface QuestionTarget { entryId: number; lemma: string; gloss: string; sentence: string }
 export interface CommonQuestion { question: string; lemma: string; gloss: string; sentence: string }
@@ -59,17 +70,24 @@ export interface LlmGateway {
   /** One grade per answer, in the order given. */
   gradeAnswers(input: GradeAnswersInput): Promise<Grade[]>;
   writeQuestions(input: WriteQuestionsInput): Promise<WrittenQuestions>;
+  findDueEntriesInArticle(input: FindDueEntriesInput): Promise<DueMatch[]>;
   findLemma(ctx: LookupContext, word: string, variant: Variant): Promise<string>;
   resolveMeaning(ctx: LookupContext, word: string, lemma: string, variant: Variant, candidates: Candidate[]): Promise<MeaningResolution>;
 }
 
-export interface Models { findLemma: string; resolveMeaning: string; writeQuestions: string; gradeAnswers: string }
+export interface Models { findLemma: string; resolveMeaning: string; findDueEntriesInArticle: string; writeQuestions: string; gradeAnswers: string }
 
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
 
 function parseJson(reply: string): unknown {
   const body = reply.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  try { return JSON.parse(body); } catch { throw new Error("reply is not valid JSON"); }
+  try { return JSON.parse(body); } catch { /* the model may have explained itself first */ }
+  // Take the object that ends the reply, starting at the earliest brace that makes it parse.
+  const end = body.lastIndexOf("}") + 1;
+  for (let start = body.indexOf("{"); start >= 0 && start < end; start = body.indexOf("{", start + 1)) {
+    try { return JSON.parse(body.slice(start, end)); } catch { /* not where the object starts */ }
+  }
+  throw new Error("reply is not valid JSON");
 }
 
 const strOrNull = (v: unknown, what: string): string | null => {
@@ -159,6 +177,26 @@ export function createGateway(transport: LlmTransport, models: Models): LlmGatew
             if (!Array.isArray(r.issues)) throw new Error("missing issues (use [] if none)");
             const issues = r.issues.slice(0, 2).map((i: any) => ({ error: need(i?.error, "issue error"), correction: need(i?.correction, "issue correction") }));
             return { questionId, verdict: r.verdict, missReason, issues, feedback: need(r.feedback, "feedback") };
+          });
+        },
+      );
+    },
+    findDueEntriesInArticle(input) {
+      const entries = input.entries
+        .map((e) => `- id ${e.entryId}: lemma "${e.lemma}", gloss "${e.gloss}", met before in "${e.sentence}"`)
+        .join("\n");
+      return ask(
+        {
+          task: "findDueEntriesInArticle", model: models.findDueEntriesInArticle,
+          system: `You check which of a German learner's vocabulary entries appear in an article. Each entry is one lemma in one meaning, named by its gloss, or a fixed multi-word expression. An entry appears only if the article uses that lemma or expression (in any inflected form, with any word order) in the same meaning: the same lemma in a different meaning does not count, and neither does a synonym or a related word, such as a compound containing the lemma. A reflexive and a non-reflexive use are the same meaning if the only difference is the "sich". ${common(input.variant)} List only the entries that appear (an empty list if none), each with its id and one article sentence where it appears in that meaning, copied exactly from the article. Format: {"matches": [{"entryId": <id>, "sentence": "..."}]}`,
+          user: `Article title: ${input.title}\nArticle:\n${input.text}\nEntries:\n${entries}`,
+        },
+        (v) => {
+          const matches = (v as { matches?: unknown } | null)?.matches;
+          if (!Array.isArray(matches)) throw new Error("missing matches (use [] if none)");
+          return matches.map((m: any): DueMatch => {
+            if (!Number.isInteger(m?.entryId)) throw new Error("match without an entryId");
+            return { entryId: m.entryId, sentence: need(m.sentence, `sentence for entry ${m.entryId}`) };
           });
         },
       );
@@ -258,16 +296,17 @@ export class ClaudeTransport implements LlmTransport {
   }
 }
 
-/** Reads ANTHROPIC_API_KEY and optional INGE_MODEL_FIND_LEMMA / INGE_MODEL_RESOLVE_MEANING / INGE_MODEL_WRITE_QUESTIONS / INGE_MODEL_GRADE_ANSWERS. */
+/** Reads ANTHROPIC_API_KEY and optional INGE_MODEL_FIND_LEMMA / INGE_MODEL_RESOLVE_MEANING / INGE_MODEL_FIND_DUE_ENTRIES / INGE_MODEL_WRITE_QUESTIONS / INGE_MODEL_GRADE_ANSWERS. */
 export function gatewayFromEnv(env: NodeJS.ProcessEnv = process.env): LlmGateway {
   const key = env.ANTHROPIC_API_KEY;
   if (!key) {
     const fail = async (): Promise<never> => { throw new LlmError("ANTHROPIC_API_KEY is not set on the Inge server"); };
-    return { findLemma: fail, resolveMeaning: fail, writeQuestions: fail, gradeAnswers: fail };
+    return { findLemma: fail, resolveMeaning: fail, findDueEntriesInArticle: fail, writeQuestions: fail, gradeAnswers: fail };
   }
   return createGateway(new ClaudeTransport(key), {
     findLemma: env.INGE_MODEL_FIND_LEMMA ?? "claude-haiku-5-5",
     resolveMeaning: env.INGE_MODEL_RESOLVE_MEANING ?? "claude-haiku-5-5",
+    findDueEntriesInArticle: env.INGE_MODEL_FIND_DUE_ENTRIES ?? "claude-sonnet-5-5",
     writeQuestions: env.INGE_MODEL_WRITE_QUESTIONS ?? "claude-sonnet-5-5",
     gradeAnswers: env.INGE_MODEL_GRADE_ANSWERS ?? "claude-haiku-5-5",
   });

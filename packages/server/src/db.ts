@@ -41,7 +41,9 @@ export function migrate(db: DatabaseSync): void {
       -- number of the latest batch of questions; the only one the page shows
       batch INTEGER NOT NULL DEFAULT 0,
       -- how many questions the latest batch fell short of
-      last_missing INTEGER NOT NULL DEFAULT 0
+      last_missing INTEGER NOT NULL DEFAULT 0,
+      -- how many due entries weren't in the article when the latest batch was written
+      last_due_absent INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS quiz_question (
       id INTEGER PRIMARY KEY,
@@ -90,6 +92,7 @@ function upgrade(db: DatabaseSync): void {
       UPDATE quiz SET batch = COALESCE((SELECT MAX(batch) FROM quiz_question q WHERE q.quiz_id = quiz.id), 0);
       COMMIT`);
   }
+  if (!has("quiz", "last_due_absent")) db.exec("ALTER TABLE quiz ADD COLUMN last_due_absent INTEGER NOT NULL DEFAULT 0");
   if (has("quiz", "finished_at")) db.exec("ALTER TABLE quiz DROP COLUMN finished_at");
 
   // SQLite can't alter a CHECK constraint, so the table is rebuilt to allow the new source.

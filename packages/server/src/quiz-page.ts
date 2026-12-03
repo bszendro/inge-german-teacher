@@ -76,6 +76,8 @@ export function renderQuizPage(quiz: QuizView): string {
     </li>`).join("");
   const note = quiz.missing > 0
     ? `<p class="note">Only ${BATCH_SIZE - quiz.missing} of ${BATCH_SIZE} questions could be made this time.</p>` : "";
+  const backlog = quiz.dueAbsent > 0
+    ? `<p class="note">${quiz.dueAbsent === 1 ? "1 due entry wasn't" : `${quiz.dueAbsent} due entries weren't`} in this article.</p>` : "";
   const control = hasUngraded(quiz)
     ? `<button type="button" data-action="submit">Submit</button>`
     : `<button type="button" data-action="more">More questions</button>`;
@@ -87,6 +89,7 @@ export function renderQuizPage(quiz: QuizView): string {
 <h1>Quiz</h1>
 <ol>${questions}</ol>
 ${note}
+${backlog}
 ${control}
 <p id="error" role="alert"></p>
 <script>${SCRIPT}</script>

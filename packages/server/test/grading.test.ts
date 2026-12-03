@@ -61,7 +61,7 @@ beforeEach(async () => {
   clock = new Date("2026-03-10T08:00:00.000Z");
   const llm = createGateway(
     { complete: async (r) => { calls.push(r); const x = replies.shift(); if (x === undefined) throw new Error("no scripted reply"); return x; } },
-    { findLemma: "h", resolveMeaning: "resolve-x", writeQuestions: "sonnet-x", gradeAnswers: "grade-x" },
+    { findLemma: "h", resolveMeaning: "resolve-x", findDueEntriesInArticle: "sonnet-x", writeQuestions: "sonnet-x", gradeAnswers: "grade-x" },
   );
   app = createApp({ db, token: "t", llm, origin: ORIGIN, now: () => clock });
   await postToken("/capture", { url: URL1, title: "Titel", variant: "CH", fields: { article: TEXT } });

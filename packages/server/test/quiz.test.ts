@@ -13,6 +13,7 @@ let db: DatabaseSync;
 let app: ReturnType<typeof createApp>;
 let replies: string[];
 let calls: LlmRequest[];
+let clock: Date;
 
 const json = (v: unknown) => JSON.stringify(v);
 const rows = (sql: string) => db.prepare(sql).all() as Array<Record<string, any>>;
@@ -23,7 +24,7 @@ const fromPage = (path: string, origin: string | null = ORIGIN) =>
 const quizPath = (quizUrl: string) => new URL(quizUrl).pathname;
 
 const entry = (lemma: string, gloss: string, sentence: string, articleId = 1) => {
-  const id = Number(db.prepare("INSERT INTO entry (lemma, gloss, state, interval_days, due_at, created_at) VALUES (?, ?, 'learning', 1, 'x', 'x')")
+  const id = Number(db.prepare("INSERT INTO entry (lemma, gloss, state, interval_days, due_at, created_at) VALUES (?, ?, 'learning', 1, '9999', 'x')")
     .run(lemma, gloss).lastInsertRowid);
   db.prepare("INSERT INTO occurrence (entry_id, article_id, field, offset, sentence, at, source) VALUES (?, ?, 'article', 0, ?, 'x', 'lookup')")
     .run(id, articleId, sentence);
@@ -53,9 +54,10 @@ beforeEach(async () => {
   calls = [];
   const llm = createGateway(
     { complete: async (r) => { calls.push(r); const x = replies.shift(); if (x === undefined) throw new Error("no scripted reply"); return x; } },
-    { findLemma: "h", resolveMeaning: "h", writeQuestions: "sonnet-x", gradeAnswers: "h" },
+    { findLemma: "h", resolveMeaning: "h", findDueEntriesInArticle: "due-x", writeQuestions: "sonnet-x", gradeAnswers: "h" },
   );
-  app = createApp({ db, token: TOKEN, llm, origin: ORIGIN });
+  clock = new Date("2026-03-10T12:00:00.000Z");
+  app = createApp({ db, token: TOKEN, llm, origin: ORIGIN, now: () => clock });
   await post("/capture", { url: URL1, title: "Titel", variant: "CH", fields: { article: TEXT } });
 });
 
@@ -180,6 +182,157 @@ describe("targets", () => {
     expect((await post("/quiz", { url: URL1 })).status).toBe(502);
     expect(calls).toHaveLength(2);
     expect(id).toBe(1);
+  });
+});
+
+describe("due entries", () => {
+  const OTHER = "https://www.watson.ch/b";
+  /** An entry met in another article, whose next review date is `dueAt`. */
+  const dueEntry = async (lemma: string, gloss: string, dueAt: string) => {
+    await post("/capture", { url: OTHER, title: "B", variant: "CH", fields: { article: "Anderer Artikel." } });
+    const { id: articleId } = db.prepare("SELECT id FROM article WHERE url = ?").get(OTHER) as { id: number };
+    const id = entry(lemma, gloss, `Früher: «${lemma}».`, articleId);
+    db.prepare("UPDATE entry SET due_at = ? WHERE id = ?").run(dueAt, id);
+    return id;
+  };
+  const found = (...matches: Array<[number, string]>) => {
+    replies.push(json({ matches: matches.map(([entryId, sentence]) => ({ entryId, sentence })) }));
+  };
+  const lemmas = () => rows("SELECT lemma FROM quiz_question ORDER BY id").map((r) => r.lemma);
+
+  it("makes a due entry found in the article the first target, ahead of this article's entries and common words", async () => {
+    const bellen = await dueEntry("bellen", "to bark", "2026-03-09T00:00:00.000Z");
+    const riegel = entry("Riegel", "bolt (door)", "Der «Riegel» klemmt.");
+    found([bellen, "Der Hund bellt laut."]);
+    written([[bellen, "Was macht der Hund?"], [riegel, "Was klemmt?"]], [common("Spiel"), common("laut")]);
+    const path = await startQuiz();
+    expect(lemmas()).toEqual(["bellen", "Riegel", "Spiel"]);
+    expect(rows("SELECT entry_id, sentence FROM quiz_question ORDER BY id")[0]).toEqual({ entry_id: bellen, sentence: "Der Hund bellt laut." });
+    expect(calls.map((c) => c.model)).toEqual(["due-x", "sonnet-x"]);
+    expect(calls[0].user).toContain("Titel");
+    expect(calls[0].user).toContain(TEXT);
+    expect(calls[0].user).toContain("bellen");
+    expect(calls[0].user).toContain("to bark");
+    expect(calls[0].user).toContain("Früher: bellen.");
+    expect(calls[0].user).not.toContain("bolt (door)"); // due tomorrow or later: not sent
+    expect(calls[0].system).toContain("Swiss");
+    expect(await page(path)).toContain("Was macht der Hund?");
+  });
+
+  const SENTENCE = "Der Hund bellt laut.";
+  const day = (n: number) => `2026-03-0${n}T00:00:00.000Z`;
+
+  it("takes the most overdue matches first, whatever order the reply has", async () => {
+    const d = await dueEntry("d", "gd", day(4));
+    const b = await dueEntry("b", "gb", day(2));
+    const a = await dueEntry("a", "ga", day(1));
+    const c = await dueEntry("c", "gc", day(3));
+    found([d, SENTENCE], [c, SENTENCE], [b, SENTENCE], [a, SENTENCE]);
+    written([[a, "Q1"], [b, "Q2"], [c, "Q3"]]);
+    await startQuiz();
+    expect(lemmas()).toEqual(["a", "b", "c"]);
+  });
+
+  it("drops a match whose sentence isn't in the article, and an id it didn't ask about", async () => {
+    const invented = await dueEntry("Katze", "cat", day(1));
+    const bellen = await dueEntry("bellen", "to bark", day(2));
+    found([invented, "Die Katze schläft."], [999, SENTENCE], [bellen, SENTENCE]);
+    written([[bellen, "Q"]], [common("Spiel"), common("laut")]);
+    await startQuiz();
+    expect(lemmas()).toEqual(["bellen", "Spiel", "laut"]);
+  });
+
+  it("does not repeat a due entry that also has an occurrence in this article", async () => {
+    const riegel = entry("Riegel", "bolt (door)", "Der «Riegel» klemmt.");
+    db.prepare("UPDATE entry SET due_at = ? WHERE id = ?").run(day(1), riegel);
+    found([riegel, "Der Riegel klemmt."]);
+    written([[riegel, "Q"]], [common("Spiel"), common("laut")]);
+    await startQuiz();
+    expect(lemmas()).toEqual(["Riegel", "Spiel", "laut"]);
+  });
+
+  it("sends at most 300 due entries, the most overdue ones", async () => {
+    const ids: number[] = [];
+    // inserted newest first, so the order of ids is the opposite of how overdue they are
+    for (let i = 0; i < 301; i++) ids.push(await dueEntry(`w${i}`, `g${i}`, new Date(Date.UTC(2026, 1, 1) - i * 60_000).toISOString()));
+    found();
+    written([], [common("a"), common("b"), common("c")]);
+    const path = await startQuiz();
+    const sent = [...calls[0].user.matchAll(/^- id (\d+):/gm)].map((m) => Number(m[1]));
+    expect(sent).toHaveLength(300);
+    expect(sent).not.toContain(ids[0]);
+    expect(sent[0]).toBe(ids[300]);
+    // the one that wasn't sent wasn't found either
+    expect(await page(path)).toContain("301 due entries weren't in this article");
+  });
+
+  it("skips the call when nothing is due", async () => {
+    await dueEntry("morgen", "tomorrow", "2026-03-10T12:00:00.001Z");
+    written([], [common("a"), common("b"), common("c")]);
+    const path = await startQuiz();
+    expect(calls.map((c) => c.model)).toEqual(["sonnet-x"]);
+    expect(await page(path)).not.toContain("weren't in this article");
+  });
+
+  it("counts an entry as due from the moment its review date arrives", async () => {
+    const id = await dueEntry("jetzt", "now", clock.toISOString());
+    found();
+    written([], [common("a"), common("b"), common("c")]);
+    const path = await startQuiz();
+    expect(calls[0].user).toContain(`id ${id}:`);
+    expect(await page(path)).toContain("1 due entry wasn't in this article");
+  });
+
+  it("shows how many due entries weren't found in this article", async () => {
+    const matches: Array<[number, string]> = [];
+    // four are in the article (one more than fits a batch), two are not, one match is made up
+    for (const l of ["a", "b", "c", "d"]) matches.push([await dueEntry(l, `g${l}`, day(1)), SENTENCE]);
+    await dueEntry("x", "gx", day(2));
+    const invented = await dueEntry("y", "gy", day(2));
+    found(...matches, [invented, "Erfunden."]);
+    written(matches.slice(0, 3).map(([id], i) => [id, `Q${i}`] as [number, string]));
+    expect(await page(await startQuiz())).toContain("2 due entries weren't in this article");
+  });
+
+  it("does not count a due entry as missing from the article when it was met there and became a target", async () => {
+    const riegel = entry("Riegel", "bolt (door)", "Der «Riegel» klemmt.");
+    db.prepare("UPDATE entry SET due_at = ? WHERE id = ?").run(day(1), riegel);
+    found();
+    written([[riegel, "Q"]], [common("Spiel"), common("laut")]);
+    expect(await page(await startQuiz())).not.toContain("in this article");
+  });
+
+  it("does not reuse a due entry used earlier in the same quiz", async () => {
+    const bellen = await dueEntry("bellen", "to bark", day(1));
+    const other = await dueEntry("x", "gx", day(2));
+    found([bellen, SENTENCE]);
+    written([[bellen, "Q"]], [common("Spiel"), common("laut")]);
+    const path = await startQuiz();
+    await gradeAll(path);
+    // even once it is due again
+    clock = new Date("2026-04-10T12:00:00.000Z");
+    found([bellen, SENTENCE]);
+    written([], [common("Hund"), common("Riegel"), common("essen")]);
+    expect((await fromPage(`${path}/more`)).status).toBe(200);
+    expect(calls.at(-2)!.user).toContain(`id ${other}:`);
+    expect(calls.at(-2)!.user).not.toContain(`id ${bellen}:`);
+    expect(lemmas()).toEqual(["bellen", "Spiel", "laut", "Hund", "Riegel", "essen"]);
+    expect(await page(path)).toContain("1 due entry wasn't in this article");
+  });
+
+  it("reads a reply that explains itself before the JSON", async () => {
+    const bellen = await dueEntry("bellen", "to bark", day(1));
+    replies.push(`Entry {${bellen}} does appear.\n\n${json({ matches: [{ entryId: bellen, sentence: SENTENCE }] })}`);
+    written([[bellen, "Q"]], [common("Spiel"), common("laut")]);
+    await startQuiz();
+    expect(lemmas()).toEqual(["bellen", "Spiel", "laut"]);
+  });
+
+  it("records nothing when finding due entries fails", async () => {
+    await dueEntry("bellen", "to bark", day(1));
+    replies.push("nope", json({ matches: "none" }));
+    expect((await post("/quiz", { url: URL1 })).status).toBe(502);
+    expect(rows("SELECT * FROM quiz")).toHaveLength(0);
   });
 });
 
