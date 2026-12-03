@@ -17,10 +17,10 @@ The standard German an article is written in: 🇩🇪 DE (German Standard Germa
 ## Words
 
 **Lemma**:
-The base or dictionary form of a word or fixed expression, with inflection, conjugation and word order removed (*fängt … an*, *angefangen* → *anfangen*). It does not tell meanings apart.
+The base or dictionary form of a word or fixed expression, with inflection, conjugation and word order removed (*fängt … an*, *angefangen* → *anfangen*). A reflexive *sich* is left out if the verb also exists without it (*sich erinnern* → *erinnern*, but *sich beeilen*). It does not tell meanings apart.
 
 **Meaning**:
-One sense of a lemma. *Riegel* has at least two: a door bolt and a chocolate bar.
+One sense of a lemma. *Riegel* has at least two: a door bolt and a chocolate bar. A reflexive and a non-reflexive use are the same meaning if the only difference is the *sich* (*sich erinnern*, *jemanden erinnern*), because one is easy to work out from the other. They are separate meanings if more than that differs (*verlassen* "to leave", *sich verlassen auf* "to rely on").
 _Avoid_: context, sense
 
 **Gloss**:
