@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from "vitest";
 import type { LookupResponse } from "@inge/shared";
-import { headline, resultSections, variantTag } from "../src/popup.ts";
+import { headline, placePopup, resultSections, variantTag } from "../src/popup.ts";
 
 const base: LookupResponse = {
   entryId: 1, lemma: "Velo", gloss: "bicycle",
@@ -51,4 +51,19 @@ describe("popup layout", () => {
     expect(lines(l)).toContain("sich erinnern: to recall");
   });
   it("has no other meanings heading when there are none", () => expect(lines(base)).not.toContain("Other meanings"));
+});
+
+describe("popup position", () => {
+  const viewport = { width: 1000, height: 800 };
+  const size = { width: 326, height: 200 };
+  it("opens below the clicked point when it fits there", () =>
+    expect(placePopup({ x: 100, y: 100 }, size, viewport)).toEqual({ left: 100, top: 116 }));
+  it("moves up only as far as needed to keep its bottom inside the window", () =>
+    expect(placePopup({ x: 100, y: 700 }, size, viewport)).toEqual({ left: 100, top: 596 }));
+  it("starts at the top margin when it is taller than the window", () =>
+    expect(placePopup({ x: 100, y: 100 }, { width: 326, height: 900 }, viewport)).toEqual({ left: 100, top: 4 }));
+  it("moves left to keep its right edge inside the window", () =>
+    expect(placePopup({ x: 990, y: 100 }, size, viewport)).toEqual({ left: 670, top: 116 }));
+  it("keeps the margin at the left edge", () =>
+    expect(placePopup({ x: 1, y: 100 }, size, viewport)).toEqual({ left: 4, top: 116 }));
 });

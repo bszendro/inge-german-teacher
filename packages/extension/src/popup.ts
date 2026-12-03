@@ -1,5 +1,5 @@
 // The lookup popup: lives in a closed shadow root so page CSS can't touch it.
-// Closes on Esc or a click outside.
+// Stays fully inside the window. Closes on Esc or a click outside.
 import type { EntryContent, LookupResponse } from "@inge/shared";
 
 export type PopupContent =
@@ -49,6 +49,20 @@ export function resultSections(l: LookupResponse): HTMLElement[] {
   return out;
 }
 
+interface Size { width: number; height: number }
+
+const BELOW = 16; // gap between the clicked point and the popup
+const MARGIN = 4; // kept free between the popup and the window edge
+const MAX_WIDTH = 326; // outer width: 300 of text plus padding and border
+
+const fit = (wanted: number, length: number, available: number) =>
+  Math.max(MARGIN, Math.min(wanted, available - MARGIN - length));
+
+/** Top-left corner of a popup of `size` opened by a click at `point`. */
+export function placePopup(point: { x: number; y: number }, size: Size, viewport: Size): { left: number; top: number } {
+  return { left: fit(point.x, size.width, viewport.width), top: fit(point.y + BELOW, size.height, viewport.height) };
+}
+
 let host: HTMLElement | null = null;
 let cleanup: (() => void) | null = null;
 
@@ -65,8 +79,11 @@ export function showPopup(x: number, y: number, c: PopupContent) {
   h.style.cssText = "all:initial;position:fixed;z-index:2147483647;left:0;top:0";
   const root = h.attachShadow({ mode: "closed" });
   const box = document.createElement("div");
-  box.style.cssText = `position:fixed;left:${Math.max(4, Math.min(x, innerWidth - 320))}px;top:${y + 16}px;
-    max-width:300px;padding:10px 12px;border-radius:8px;font:14px/1.4 system-ui,sans-serif;
+  // The size caps are percentages of the window without its page scrollbars, and follow resizing.
+  const cap = `calc(100% - ${2 * MARGIN}px)`;
+  box.style.cssText = `position:fixed;left:0;top:0;box-sizing:border-box;
+    max-width:min(${MAX_WIDTH}px,${cap});max-height:${cap};overflow:auto;overscroll-behavior:contain;overflow-wrap:break-word;
+    padding:10px 12px;border-radius:8px;font:14px/1.4 system-ui,sans-serif;
     background:${c.kind === "error" ? "#fde8e8" : "#fff"};color:#222;border:1px solid #888;
     box-shadow:0 4px 16px rgba(0,0,0,.25)`;
   const line = (text: string, bold = false, muted = false) => {
@@ -82,6 +99,11 @@ export function showPopup(x: number, y: number, c: PopupContent) {
   root.append(box);
   document.documentElement.append(h);
   host = h;
+  // Placed after it is in the page, because only then does it have a size.
+  const view = document.scrollingElement ?? document.documentElement; // client size excludes scrollbars
+  const pos = placePopup({ x, y }, box.getBoundingClientRect(), { width: view.clientWidth, height: view.clientHeight });
+  box.style.left = `${pos.left}px`;
+  box.style.top = `${pos.top}px`;
 
   const onDown = (e: MouseEvent) => { if (e.composedPath()[0] !== h) closePopup(); };
   const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closePopup(); };
