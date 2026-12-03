@@ -22,7 +22,9 @@
           "h1.article-head__headline",
           "p.article-head__shorttext",
           "p.textabsatz",
-          "h2.meldung__subhead"
+          "h2.meldung__subhead",
+          "p.absatzbild__info__text",
+          "div.infobox"
         ]
       }
     ],

@@ -53,7 +53,7 @@ An entry whose next review date has arrived. This is a property of the entry and
 What a specific question is designed to make me produce: an entry in my lexicon, or a word not yet in it. A due entry can become a target only if it appears in the current article in the same meaning.
 
 **Quiz**:
-One sitting of questions about one article, from asking for questions until I finish. Asking for more questions continues the same quiz.
+One sitting of questions about one article, starting when I ask for questions. Asking for more questions continues the same quiz. There is no explicit end: I just leave.
 
 **Review**:
 One graded answer of mine to one question: what was asked, what I answered, the verdict and the feedback. Reviews of a target move its schedule.
