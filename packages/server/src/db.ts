@@ -1,6 +1,17 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { CaptureRequest, CaptureResponse } from "@inge/shared";
 
+const OCCURRENCE = `CREATE TABLE IF NOT EXISTS occurrence (
+      id INTEGER PRIMARY KEY,
+      entry_id INTEGER NOT NULL REFERENCES entry (id),
+      article_id INTEGER NOT NULL REFERENCES article (id),
+      field TEXT NOT NULL,
+      offset INTEGER NOT NULL,
+      sentence TEXT NOT NULL,
+      at TEXT NOT NULL,
+      source TEXT NOT NULL CHECK (source IN ('lookup','missed_target'))
+    )`;
+
 export function migrate(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS article (
@@ -22,21 +33,13 @@ export function migrate(db: DatabaseSync): void {
       content TEXT
     );
     CREATE INDEX IF NOT EXISTS entry_lemma ON entry (lemma);
-    CREATE TABLE IF NOT EXISTS occurrence (
-      id INTEGER PRIMARY KEY,
-      entry_id INTEGER NOT NULL REFERENCES entry (id),
-      article_id INTEGER NOT NULL REFERENCES article (id),
-      field TEXT NOT NULL,
-      offset INTEGER NOT NULL,
-      sentence TEXT NOT NULL,
-      at TEXT NOT NULL,
-      source TEXT NOT NULL CHECK (source IN ('lookup'))
-    );
+    ${OCCURRENCE};
     CREATE TABLE IF NOT EXISTS quiz (
       id TEXT PRIMARY KEY,
       article_id INTEGER NOT NULL REFERENCES article (id),
       created_at TEXT NOT NULL,
-      finished_at TEXT,
+      -- number of the latest batch of questions; the only one the page shows
+      batch INTEGER NOT NULL DEFAULT 0,
       -- how many questions the latest batch fell short of
       last_missing INTEGER NOT NULL DEFAULT 0
     );
@@ -50,11 +53,56 @@ export function migrate(db: DatabaseSync): void {
       sentence TEXT NOT NULL,
       text TEXT NOT NULL,
       hint_used INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      batch INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS review (
+      id INTEGER PRIMARY KEY,
+      question_id INTEGER NOT NULL UNIQUE REFERENCES quiz_question (id),
+      -- the entry whose schedule this answer moved; null for a correct common word
+      entry_id INTEGER REFERENCES entry (id),
+      answer TEXT NOT NULL,
+      verdict TEXT NOT NULL CHECK (verdict IN ('correct','miss')),
+      miss_reason TEXT,
+      issues TEXT NOT NULL,
+      feedback TEXT NOT NULL,
+      hint_used INTEGER NOT NULL,
+      at TEXT NOT NULL
     )`);
-  // Databases created before the popup content existed.
-  const cols = db.prepare("PRAGMA table_info(entry)").all() as Array<{ name: string }>;
-  if (!cols.some((c) => c.name === "content")) db.exec("ALTER TABLE entry ADD COLUMN content TEXT");
+  upgrade(db);
+}
+
+/** Brings databases created by earlier versions up to the current schema. */
+function upgrade(db: DatabaseSync): void {
+  const has = (table: string, column: string) =>
+    (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some((c) => c.name === column);
+
+  if (!has("entry", "content")) db.exec("ALTER TABLE entry ADD COLUMN content TEXT");
+
+  // Quizzes without numbered batches: each batch was written with its own timestamp.
+  if (!has("quiz_question", "batch")) {
+    db.exec(`
+      BEGIN;
+      ALTER TABLE quiz_question ADD COLUMN batch INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE quiz ADD COLUMN batch INTEGER NOT NULL DEFAULT 0;
+      UPDATE quiz_question SET batch = (SELECT COUNT(DISTINCT q.created_at) FROM quiz_question q
+        WHERE q.quiz_id = quiz_question.quiz_id AND q.created_at <= quiz_question.created_at);
+      UPDATE quiz SET batch = COALESCE((SELECT MAX(batch) FROM quiz_question q WHERE q.quiz_id = quiz.id), 0);
+      COMMIT`);
+  }
+  if (has("quiz", "finished_at")) db.exec("ALTER TABLE quiz DROP COLUMN finished_at");
+
+  // SQLite can't alter a CHECK constraint, so the table is rebuilt to allow the new source.
+  const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'occurrence'").get() as { sql: string };
+  if (!sql.includes("missed_target")) {
+    db.exec(`
+      BEGIN;
+      ALTER TABLE occurrence RENAME TO occurrence_old;
+      ${OCCURRENCE};
+      INSERT INTO occurrence SELECT * FROM occurrence_old;
+      DROP TABLE occurrence_old;
+      COMMIT`);
+  }
 }
 
 /** The same URL is always the same article; its text is replaced only if it changed. */

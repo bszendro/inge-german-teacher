@@ -5,7 +5,8 @@ import { DEFAULT_PORT, TOKEN_HEADER, type CaptureRequest, type CaptureResponse, 
 import { migrate, upsertArticle } from "./db.ts";
 import { LlmError, type LlmGateway } from "./llm.ts";
 import { lookup, LookupRejected } from "./lookup.ts";
-import { createQuiz, finishQuiz, getQuiz, moreQuestions, QuizRejected, useHint } from "./quiz.ts";
+import { submitAnswers } from "./grading.ts";
+import { createQuiz, getQuiz, moreQuestions, QuizRejected, useHint } from "./quiz.ts";
 import { renderQuizPage } from "./quiz-page.ts";
 
 export interface AppOptions { db: DatabaseSync; token: string; llm: LlmGateway; now?: () => Date;
@@ -18,6 +19,13 @@ function parseLookup(body: unknown): LookupRequest | null {
   if (typeof b.url !== "string" || typeof b.field !== "string" || typeof b.word !== "string") return null;
   if (typeof b.offset !== "number" || !Number.isInteger(b.offset) || b.offset < 0) return null;
   return { url: b.url, field: b.field, offset: b.offset, word: b.word };
+}
+
+function parseAnswers(body: unknown): Record<string, string> | null {
+  const answers = (body as { answers?: unknown } | null)?.answers;
+  if (typeof answers !== "object" || answers === null || Array.isArray(answers)) return null;
+  if (!Object.values(answers).every((v) => typeof v === "string")) return null;
+  return answers as Record<string, string>;
 }
 
 function tokenMatches(given: string | undefined, expected: string): boolean {
@@ -103,31 +111,36 @@ export function createApp({ db, token, llm, now = () => new Date(), origin = `ht
     }
   });
 
-  const generating = new Set<string>();
-  app.post("/q/:id/more", async (c) => {
-    const id = c.req.param("id");
-    if (generating.has(id)) return c.json({ error: "questions are already being written" }, 409);
-    generating.add(id);
+  // Quizzes with an LLM request in flight; a second submit or "more" would record things twice.
+  const busy = new Set<string>();
+  const exclusively = async (c: Context, id: string, work: () => Promise<void>) => {
+    if (busy.has(id)) return c.json({ error: "still working on the previous request" }, 409);
+    busy.add(id);
     try {
-      await moreQuestions(db, llm, now(), id);
+      await work();
       return c.json({ ok: true });
     } catch (e) {
       return quizError(c, e);
     } finally {
-      generating.delete(id);
+      busy.delete(id);
     }
+  };
+
+  app.post("/q/:id/more", (c) => {
+    const id = c.req.param("id");
+    return exclusively(c, id, () => moreQuestions(db, llm, now(), id));
   });
 
-  app.post("/q/:id/finish", (c) => {
-    try {
-      finishQuiz(db, now(), c.req.param("id"));
-      return c.json({ ok: true });
-    } catch (e) {
-      return quizError(c, e);
-    }
+  app.post("/q/:id/submit", async (c) => {
+    const answers = parseAnswers(await c.req.json().catch(() => null));
+    if (!answers) return c.json({ error: "invalid answers" }, 400);
+    const id = c.req.param("id");
+    return exclusively(c, id, () => submitAnswers(db, llm, now(), id, answers));
   });
 
   app.post("/q/:id/hint/:questionId", (c) => {
+    // A hint taken while the answers are being graded would not count.
+    if (busy.has(c.req.param("id"))) return c.json({ error: "still working on the previous request" }, 409);
     try {
       return c.json({ gloss: useHint(db, c.req.param("id"), Number(c.req.param("questionId"))) });
     } catch (e) {

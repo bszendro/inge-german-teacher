@@ -3,7 +3,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EntryContent, LookupRequest, LookupResponse, Variant } from "@inge/shared";
 import { buildContext } from "./context.ts";
-import type { Candidate, LlmGateway } from "./llm.ts";
+import { candidatesFor, recordMeaning, reschedule } from "./lexicon.ts";
+import type { LlmGateway } from "./llm.ts";
 import { lookupTransition } from "./scheduler.ts";
 
 export class LookupRejected extends Error {
@@ -16,17 +17,6 @@ export class LookupRejected extends Error {
 
 interface ArticleRow { id: number; title: string; variant: Variant; fields: string }
 
-function candidatesFor(db: DatabaseSync, lemma: string): Candidate[] {
-  const rows = db.prepare("SELECT id, gloss, content IS NOT NULL AS has_content FROM entry WHERE lemma = ? ORDER BY id").all(lemma) as Array<{ id: number; gloss: string; has_content: number }>;
-  const latest = db.prepare("SELECT sentence FROM occurrence WHERE entry_id = ? ORDER BY id DESC LIMIT 1");
-  return rows.map((r) => ({
-    entryId: r.id,
-    gloss: r.gloss,
-    hasContent: r.has_content === 1,
-    sentence: (latest.get(r.id) as { sentence: string } | undefined)?.sentence ?? "",
-  }));
-}
-
 export async function lookup(db: DatabaseSync, llm: LlmGateway, now: Date, req: LookupRequest): Promise<LookupResponse> {
   const article = db.prepare("SELECT id, title, variant, fields FROM article WHERE url = ?").get(req.url) as ArticleRow | undefined;
   if (!article) throw new LookupRejected(404, "article not captured");
@@ -37,8 +27,6 @@ export async function lookup(db: DatabaseSync, llm: LlmGateway, now: Date, req: 
 
   const sched = lookupTransition(now);
   const ctx = buildContext(article.title, text, req.offset, req.word);
-  const reschedule = (id: number) => db.prepare("UPDATE entry SET state = ?, interval_days = ?, due_at = ? WHERE id = ?")
-    .run(sched.state, sched.intervalDays, sched.dueAt, id);
 
   // Same word at the same offset in the same article: answer from the stored result, no LLM, no new occurrence.
   const prior = db.prepare(
@@ -47,7 +35,7 @@ export async function lookup(db: DatabaseSync, llm: LlmGateway, now: Date, req: 
      ORDER BY o.id LIMIT 1`,
   ).get(article.id, req.field, req.offset, ctx.markedSentence) as { id: number; lemma: string; gloss: string; content: string } | undefined;
   if (prior) {
-    reschedule(prior.id);
+    reschedule(db, prior.id, sched);
     return { entryId: prior.id, lemma: prior.lemma, gloss: prior.gloss, content: JSON.parse(prior.content) as EntryContent };
   }
 
@@ -55,28 +43,14 @@ export async function lookup(db: DatabaseSync, llm: LlmGateway, now: Date, req: 
   const candidates = candidatesFor(db, lemma);
   const meaning = await llm.resolveMeaning(ctx, req.word, lemma, article.variant, candidates);
 
-  const at = now.toISOString();
+  const gloss = meaning.entryId === null ? meaning.gloss : candidates.find((c) => c.entryId === meaning.entryId)!.gloss;
   let entryId: number;
-  let gloss: string;
   let content: EntryContent;
   db.exec("BEGIN");
   try {
-    if (meaning.entryId === null) {
-      content = meaning.content!;
-      entryId = Number(db.prepare(
-        "INSERT INTO entry (lemma, gloss, state, interval_days, due_at, created_at, content) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      ).run(lemma, meaning.gloss, sched.state, sched.intervalDays, sched.dueAt, at, JSON.stringify(content)).lastInsertRowid);
-      gloss = meaning.gloss;
-    } else {
-      entryId = meaning.entryId;
-      gloss = candidates.find((c) => c.entryId === entryId)!.gloss;
-      if (meaning.content) db.prepare("UPDATE entry SET content = ? WHERE id = ?").run(JSON.stringify(meaning.content), entryId);
-      content = JSON.parse((db.prepare("SELECT content FROM entry WHERE id = ?").get(entryId) as { content: string }).content);
-      reschedule(entryId);
-    }
-    db.prepare(
-      "INSERT INTO occurrence (entry_id, article_id, field, offset, sentence, at, source) VALUES (?, ?, ?, ?, ?, ?, 'lookup')",
-    ).run(entryId, article.id, req.field, req.offset, ctx.markedSentence, at);
+    entryId = recordMeaning(db, meaning, lemma, sched,
+      { articleId: article.id, field: req.field, offset: req.offset, sentence: ctx.markedSentence, source: "lookup" }, now.toISOString());
+    content = JSON.parse((db.prepare("SELECT content FROM entry WHERE id = ?").get(entryId) as { content: string }).content);
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");
