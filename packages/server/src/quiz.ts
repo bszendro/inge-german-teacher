@@ -2,6 +2,7 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Variant } from "@inge/shared";
+import { findSentence } from "./context.ts";
 import type { Grade, Issue, LlmGateway, MissReason, QuestionTarget } from "./llm.ts";
 
 export const BATCH_SIZE = 3;
@@ -57,14 +58,16 @@ async function addBatch(db: DatabaseSync, llm: LlmGateway, now: Date, quiz: Quiz
     targets, k, asked: used.map((u) => u.text),
   });
 
-  // No lexicon filter: only candidates repeating a target already used in this quiz are dropped.
+  // No lexicon filter: candidates are dropped only if they repeat a target already used in this quiz,
+  // or quote a sentence that isn't in the article (a miss would record it as an occurrence).
   const taken = new Set([...used.map((u) => norm(u.lemma)), ...targets.map((t) => norm(t.lemma))]);
   const picked = [];
   for (const c of written.common) {
     if (picked.length === k) break;
-    if (taken.has(norm(c.lemma))) continue;
+    const sentence = findSentence(Object.values(fields), c.sentence);
+    if (sentence === null || taken.has(norm(c.lemma))) continue;
     taken.add(norm(c.lemma));
-    picked.push(c);
+    picked.push({ ...c, sentence });
   }
 
   const at = now.toISOString();

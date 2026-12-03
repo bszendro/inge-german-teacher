@@ -46,3 +46,25 @@ export function buildContext(title: string, fieldText: string, offset: number, w
   }
   return { title, paragraph: paragraph.trim(), markedSentence };
 }
+
+const QUOTES = [`"“”„«»`, `'‘’‚‹›`];
+
+/**
+ * The article's own wording of a sentence quoted by the LLM, or null if it isn't in the article.
+ * Spacing and quote style may differ; a match never crosses paragraphs.
+ */
+export function findSentence(fields: string[], quoted: string): string | null {
+  const pattern = new RegExp(
+    [...quoted.trim().replace(/\s+/g, " ")].map((ch) => {
+      if (ch === " ") return "[^\\S\\n]+";
+      const quotes = QUOTES.find((q) => q.includes(ch));
+      return quotes ? `[${quotes}]` : ch.replace(/[.*+?^${}()|[\]\\]/, "\\$&");
+    }).join(""),
+    "u",
+  );
+  for (const text of fields) {
+    const found = pattern.exec(text);
+    if (found) return found[0];
+  }
+  return null;
+}

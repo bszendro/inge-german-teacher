@@ -13,6 +13,7 @@ interface ArticleRow { id: number; title: string; variant: Variant; fields: Reco
 /** Where a missed common word's article sentence is, as the meaning step and its occurrence need it. */
 function locate(article: ArticleRow, lemma: string, sentence: string): { field: string; offset: number; ctx: LookupContext } {
   const found = Object.entries(article.fields).find(([, text]) => text.includes(sentence));
+  // Only possible if the article was re-captured with changed text after the question was written.
   if (!found) {
     return { field: Object.keys(article.fields)[0], offset: 0, ctx: { title: article.title, paragraph: sentence, markedSentence: sentence } };
   }

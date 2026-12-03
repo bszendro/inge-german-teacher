@@ -36,7 +36,7 @@ const entry = (lemma: string, gloss: string, intervalDays = 1, articleId = 1) =>
     .run(id, articleId, `Satz mit «${lemma}».`);
   return id;
 };
-const common = (lemma: string, sentence = `Satz mit ${lemma}.`) => ({ question: `Frage zu ${lemma}?`, lemma, gloss: `gloss of ${lemma}`, sentence });
+const common = (lemma: string, sentence = "Der Hund bellt laut.") => ({ question: `Frage zu ${lemma}?`, lemma, gloss: `gloss of ${lemma}`, sentence });
 
 /** Starts a quiz whose first batch asks about the given entries, then the given common words. */
 async function startQuiz(entryIds: number[], commons: unknown[] = []) {

@@ -29,7 +29,7 @@ const entry = (lemma: string, gloss: string, sentence: string, articleId = 1) =>
     .run(id, articleId, sentence);
   return id;
 };
-const common = (lemma: string, question = `Frage zu ${lemma}?`) => ({ question, lemma, gloss: `gloss of ${lemma}`, sentence: `Satz mit ${lemma}.` });
+const common = (lemma: string, question = `Frage zu ${lemma}?`) => ({ question, lemma, gloss: `gloss of ${lemma}`, sentence: "Der Hund bellt laut." });
 const written = (targets: Array<[number, string]>, commons: unknown[] = []) => {
   replies.push(json({ targetQuestions: targets.map(([entryId, question]) => ({ entryId, question })), common: commons }));
 };
@@ -145,6 +145,20 @@ describe("targets", () => {
     written([], [common("hund"), common("Spiel"), common("Katze"), common("Maus"), common("Tisch")]);
     await fromPage(`${path}/more`);
     expect(rows("SELECT lemma FROM quiz_question ORDER BY id").map((r) => r.lemma)).toEqual(["Hund", "Spiel", "laut", "Katze", "Maus", "Tisch"]);
+  });
+
+  it("drops a common-word candidate whose sentence isn't in the article, and uses the spare", async () => {
+    const invented = { ...common("Katze"), sentence: "Die Katze schläft." };
+    written([], [invented, common("Hund"), common("Spiel"), common("laut")]);
+    await startQuiz();
+    expect(rows("SELECT lemma FROM quiz_question ORDER BY id").map((r) => r.lemma)).toEqual(["Hund", "Spiel", "laut"]);
+  });
+
+  it("stores the article's own wording when only spacing or quote style differs", async () => {
+    await post("/capture", { url: URL1, title: "Titel", variant: "CH", fields: { article: "Er rief «Halt»\u00a0und ging." } });
+    written([], [{ ...common("rufen"), sentence: 'Er rief "Halt" und ging.' }]);
+    await startQuiz();
+    expect(rows("SELECT sentence FROM quiz_question")).toEqual([{ sentence: "Er rief «Halt»\u00a0und ging." }]);
   });
 
   it("shows a note and keeps fewer questions when the generator can't fill all slots", async () => {
