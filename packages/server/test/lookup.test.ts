@@ -238,12 +238,12 @@ describe("POST /lookup", () => {
       expect(rows("SELECT * FROM entry")).toMatchObject([{ state: "learning", interval_days: 1, due_at: "2026-04-02T12:00:00.000Z" }]);
     });
 
-    it("records the occurrence if a repeat click resolves to another meaning, and answers from it afterwards", async () => {
+    it("stays on the clicked entry on a repeat click, even if the model names a new meaning", async () => {
       replies.push(json({ entryId: null, gloss: "bar (chocolate)", content: content() }));
-      expect(await (await look("Riegel")).json()).toMatchObject({ entryId: 2 });
-      expect(rows("SELECT entry_id FROM occurrence ORDER BY id")).toEqual([{ entry_id: 1 }, { entry_id: 2 }]);
-      expect(await (await look("Riegel")).json()).toMatchObject({ entryId: 2 });
-      expect(calls).toHaveLength(1);
+      expect(await (await look("Riegel")).json()).toMatchObject({ entryId: 1, gloss: "bolt (door)", content: content() });
+      expect(rows("SELECT * FROM entry")).toHaveLength(1);
+      expect(rows("SELECT * FROM occurrence")).toHaveLength(1);
+      expect(stored()).toEqual(content());
     });
   });
 
@@ -262,6 +262,7 @@ describe("POST /lookup", () => {
       ["unknown variant", (c) => { c.variant = "AT"; }],
       ["no grammar", (c) => { delete c.grammar; }],
       ["other meaning without example", (c) => { c.otherMeanings = [{ english: "bar" }]; }],
+      ["other meaning without the reflexive flag", (c) => { c.otherMeanings = [{ english: "bar", example: "Ein Riegel." }]; }],
       ["no otherMeanings list", (c) => { delete c.otherMeanings; }],
     ];
     for (const [name, mutate] of bad) {

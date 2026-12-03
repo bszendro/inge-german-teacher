@@ -108,11 +108,14 @@ export function checkContent(v: unknown): EntryContent {
       hungarian: need(t.hungarian, "Hungarian translation"),
       examples: (ex as string[]).map((x) => x.trim()),
     },
-    otherMeanings: o.otherMeanings.map((m: any) => ({
-      english: need(m?.english, "other meaning translation"),
-      reflexive: m?.reflexive === true,
-      example: need(m?.example, "other meaning example"),
-    })),
+    otherMeanings: o.otherMeanings.map((m: any) => {
+      if (typeof m?.reflexive !== "boolean") throw new Error("other meaning needs reflexive true or false");
+      return {
+        english: need(m.english, "other meaning translation"),
+        reflexive: m.reflexive,
+        example: need(m.example, "other meaning example"),
+      };
+    }),
   };
 }
 
@@ -208,6 +211,7 @@ export function createGateway(transport: LlmTransport, models: Models): LlmGatew
       const known = candidates.length
         ? candidates.map((c) => `- id ${c.entryId}: "${c.gloss}" (e.g. "${c.sentence}")${c.hasContent ? "" : " [no content stored]"}`).join("\n")
         : "(none)";
+      // "germanMeanings" is never read: asking for it first makes the model split the meanings in German before translating.
       return ask(
         {
           task: "resolveMeaning", model: models.resolveMeaning,

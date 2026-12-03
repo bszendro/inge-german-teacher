@@ -41,9 +41,9 @@ export function resultSections(l: LookupResponse): HTMLElement[] {
   ];
   if (l.content.otherMeanings.length) {
     out.push(el("div", "Other meanings", "margin-top:8px;font-weight:600"));
+    const reflexiveLemma = l.lemma.startsWith("sich ") ? l.lemma : `sich ${l.lemma}`;
     for (const m of l.content.otherMeanings) {
-      const reflexive = l.lemma.startsWith("sich ") ? l.lemma : `sich ${l.lemma}`;
-      out.push(el("div", m.reflexive ? `${reflexive}: ${m.english}` : m.english), el("div", `• ${m.example}`, muted));
+      out.push(el("div", m.reflexive ? `${reflexiveLemma}: ${m.english}` : m.english), el("div", `• ${m.example}`, muted));
     }
   }
   return out;

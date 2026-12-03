@@ -44,9 +44,11 @@ export function recordMeaning(
     if (meaning.content) db.prepare("UPDATE entry SET content = ? WHERE id = ?").run(JSON.stringify(meaning.content), entryId);
     reschedule(db, entryId, sched);
   }
-  const o = occurrence;
-  if (o) db.prepare(
-    "INSERT INTO occurrence (entry_id, article_id, field, offset, sentence, at, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  ).run(entryId, o.articleId, o.field, o.offset, o.sentence, at, o.source);
+  if (occurrence) {
+    const o = occurrence;
+    db.prepare(
+      "INSERT INTO occurrence (entry_id, article_id, field, offset, sentence, at, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).run(entryId, o.articleId, o.field, o.offset, o.sentence, at, o.source);
+  }
   return entryId;
 }
