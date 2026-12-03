@@ -1,10 +1,14 @@
 // Reading and writing lexicon entries, for lookups and quiz answers alike.
 import type { DatabaseSync } from "node:sqlite";
+import { CONTENT_VERSION } from "@inge/shared";
 import type { Candidate, MeaningResolution } from "./llm.ts";
 import type { Schedule } from "./scheduler.ts";
 
+/** SQL condition on entry.content: stored in the current shape. Anything else counts as missing. */
+export const HAS_CONTENT = `COALESCE(json_extract(content, '$.version') = ${CONTENT_VERSION}, 0)`;
+
 export function candidatesFor(db: DatabaseSync, lemma: string): Candidate[] {
-  const rows = db.prepare("SELECT id, gloss, content IS NOT NULL AS has_content FROM entry WHERE lemma = ? ORDER BY id").all(lemma) as Array<{ id: number; gloss: string; has_content: number }>;
+  const rows = db.prepare(`SELECT id, gloss, ${HAS_CONTENT} AS has_content FROM entry WHERE lemma = ? ORDER BY id`).all(lemma) as Array<{ id: number; gloss: string; has_content: number }>;
   const latest = db.prepare("SELECT sentence FROM occurrence WHERE entry_id = ? ORDER BY id DESC LIMIT 1");
   return rows.map((r) => ({
     entryId: r.id,
@@ -23,11 +27,11 @@ export interface NewOccurrence { articleId: number; field: string; offset: numbe
 
 /**
  * Applies a resolved meaning to the lexicon (the existing entry, or a new one) with its schedule and
- * this occurrence. The caller owns the transaction. Returns the entry id.
+ * this occurrence (null if it is already recorded). The caller owns the transaction. Returns the entry id.
  */
 export function recordMeaning(
   db: DatabaseSync, meaning: MeaningResolution, lemma: string, sched: Schedule,
-  occurrence: NewOccurrence,
+  occurrence: NewOccurrence | null,
   at: string,
 ): number {
   let entryId: number;
@@ -41,7 +45,7 @@ export function recordMeaning(
     reschedule(db, entryId, sched);
   }
   const o = occurrence;
-  db.prepare(
+  if (o) db.prepare(
     "INSERT INTO occurrence (entry_id, article_id, field, offset, sentence, at, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
   ).run(entryId, o.articleId, o.field, o.offset, o.sentence, at, o.source);
   return entryId;

@@ -8,9 +8,10 @@ const ORIGIN = "http://127.0.0.1:8787";
 const URL1 = "https://www.watson.ch/a";
 const TEXT = "Der Riegel klemmt. Er isst einen Apfel. Der Hund bellt laut.";
 const CONTENT = {
+  version: 2,
   grammar: { article: "der", plural: "Hunde", separablePrefix: null },
   variant: "common", otherVariant: null,
-  thisMeaning: { english: "dog", englishExamples: ["A dog.", "The dog."], hungarian: "kutya", hungarianExample: "Egy kutya." },
+  thisMeaning: { english: "dog", hungarian: "kutya", examples: ["Ein Hund.", "Der Hund bellt."] },
   otherMeanings: [],
 };
 

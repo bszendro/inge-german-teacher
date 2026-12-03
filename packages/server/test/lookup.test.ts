@@ -38,11 +38,15 @@ beforeEach(async () => {
 });
 
 const content = (over: Record<string, unknown> = {}) => ({
+  version: 2,
   grammar: { article: "der", plural: "Riegel", separablePrefix: null },
   variant: "common",
   otherVariant: null,
-  thisMeaning: { english: "bolt", englishExamples: ["The bolt is stuck.", "Slide the bolt."], hungarian: "retesz", hungarianExample: "A retesz elakadt." },
-  otherMeanings: [{ english: "bar", example: "He eats a chocolate bar." }, { english: "row", example: "A row of seats." }],
+  thisMeaning: { english: "bolt", hungarian: "retesz", examples: ["Der Riegel klemmt.", "Schieb den Riegel vor."] },
+  otherMeanings: [
+    { english: "bar", reflexive: false, example: "Er isst einen Riegel Schokolade." },
+    { english: "to bolt oneself in", reflexive: true, example: "Sie hat sich eingeriegelt." },
+  ],
   ...over,
 });
 const newEntry = (lemma: string, gloss: string, over: Record<string, unknown> = {}) => {
@@ -186,6 +190,63 @@ describe("POST /lookup", () => {
     expect(rows("SELECT * FROM entry")).toMatchObject([{ state: "learning", interval_days: 1, due_at: "2026-04-02T12:00:00.000Z" }]);
   });
 
+  it("stores version 2 content, whatever else the reply carries", async () => {
+    const reply: Record<string, unknown> = content({ germanMeanings: ["Verschluss einer Tür"] });
+    delete reply.version;
+    replies.push(json({ lemma: "Riegel" }), json({ entryId: null, germanMeanings: ["Verschluss einer Tür"], gloss: "bolt (door)", content: reply }));
+    const res = await look("Riegel");
+    expect(((await res.json()) as any).content).toEqual(content());
+    expect(JSON.parse(rows("SELECT content FROM entry")[0].content)).toEqual(content());
+  });
+
+  it("asks for German examples only, with the German meanings determined first", async () => {
+    newEntry("Riegel", "bolt (door)");
+    await look("Riegel");
+    const { system } = calls[1];
+    expect(system).toContain("All example sentences are in German");
+    expect(system.indexOf('"germanMeanings"')).toBeGreaterThan(-1);
+    expect(system.indexOf('"germanMeanings"')).toBeLessThan(system.indexOf('"gloss"'));
+  });
+
+  describe("content stored in the old shape", () => {
+    const OLD = { ...content(), version: undefined, thisMeaning: { english: "bolt", englishExamples: ["a", "b"], hungarian: "retesz", hungarianExample: "x" } };
+    const stored = () => JSON.parse(rows("SELECT content FROM entry")[0].content);
+
+    beforeEach(async () => {
+      newEntry("Riegel", "bolt (door)");
+      await look("Riegel");
+      db.prepare("UPDATE entry SET content = ?, state = 'known', interval_days = 30").run(json(OLD));
+      clock = new Date("2026-04-01T12:00:00.000Z");
+      calls = [];
+    });
+
+    it("is regenerated when the entry is looked up again", async () => {
+      replies.push(json({ lemma: "Riegel" }), json({ entryId: 1, gloss: "x", content: content() }));
+      const res = await look("Riegel", 1);
+      expect(((await res.json()) as any).content).toEqual(content());
+      expect(calls[1].user).toContain("[no content stored]");
+      expect(stored()).toEqual(content());
+    });
+
+    it("is regenerated on a repeat click, without a second occurrence", async () => {
+      replies.push(json({ entryId: 1, gloss: "x", content: content() }));
+      const res = await look("Riegel");
+      expect(await res.json()).toEqual({ entryId: 1, lemma: "Riegel", gloss: "bolt (door)", content: content() });
+      expect(calls.map((c) => c.task)).toEqual(["resolveMeaning"]); // the lemma is already known
+      expect(stored()).toEqual(content());
+      expect(rows("SELECT * FROM occurrence")).toHaveLength(1);
+      expect(rows("SELECT * FROM entry")).toMatchObject([{ state: "learning", interval_days: 1, due_at: "2026-04-02T12:00:00.000Z" }]);
+    });
+
+    it("records the occurrence if a repeat click resolves to another meaning, and answers from it afterwards", async () => {
+      replies.push(json({ entryId: null, gloss: "bar (chocolate)", content: content() }));
+      expect(await (await look("Riegel")).json()).toMatchObject({ entryId: 2 });
+      expect(rows("SELECT entry_id FROM occurrence ORDER BY id")).toEqual([{ entry_id: 1 }, { entry_id: 2 }]);
+      expect(await (await look("Riegel")).json()).toMatchObject({ entryId: 2 });
+      expect(calls).toHaveLength(1);
+    });
+  });
+
   it("stores the variant tag and the other variant's equivalent", async () => {
     newEntry("Velo", "bicycle", { variant: "CH", otherVariant: "Fahrrad" });
     const res = await look("Riegel");
@@ -194,9 +255,9 @@ describe("POST /lookup", () => {
 
   describe("schema check rejects incomplete content", () => {
     const bad: Array<[string, (c: any) => void]> = [
-      ["no Hungarian example", (c) => { delete c.thisMeaning.hungarianExample; }],
       ["no Hungarian translation", (c) => { c.thisMeaning.hungarian = " "; }],
-      ["one English example", (c) => { c.thisMeaning.englishExamples = ["only one"]; }],
+      ["no examples", (c) => { delete c.thisMeaning.examples; }],
+      ["one example for this meaning", (c) => { c.thisMeaning.examples = ["Nur eins."]; }],
       ["variant-specific without the other variant", (c) => { c.variant = "CH"; c.otherVariant = null; }],
       ["unknown variant", (c) => { c.variant = "AT"; }],
       ["no grammar", (c) => { delete c.grammar; }],

@@ -27,8 +27,12 @@ export interface LookupRequest {
   word: string;
 }
 
-/** What the popup shows for one entry; generated once and cached on the entry. */
+/** Version of EntryContent; stored content of any other version counts as missing. */
+export const CONTENT_VERSION = 2;
+
+/** What the popup shows for one entry; generated once and cached on the entry. Examples are in German. */
 export interface EntryContent {
+  version: typeof CONTENT_VERSION;
   grammar: {
     /** "der" | "die" | "das" for nouns, else null. */
     article: string | null;
@@ -42,13 +46,12 @@ export interface EntryContent {
   otherVariant: string | null;
   thisMeaning: {
     english: string;
-    /** At least two. */
-    englishExamples: string[];
     hungarian: string;
-    hungarianExample: string;
+    /** German; at least two. */
+    examples: string[];
   };
-  /** Other meanings of the lemma; English only. May be empty. */
-  otherMeanings: Array<{ english: string; example: string }>;
+  /** Other meanings the lemma has in German, each with one German example. May be empty. */
+  otherMeanings: Array<{ english: string; reflexive: boolean; example: string }>;
 }
 
 export interface LookupResponse {

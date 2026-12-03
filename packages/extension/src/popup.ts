@@ -22,7 +22,7 @@ export function variantTag(c: EntryContent): string {
     + (c.otherVariant ? ` — ${FLAG[c.variant === "DE" ? "CH" : "DE"]} ${c.otherVariant}` : "");
 }
 
-function resultSections(l: LookupResponse): HTMLElement[] {
+export function resultSections(l: LookupResponse): HTMLElement[] {
   const el = (tag: string, text: string, css = "") => {
     const d = document.createElement(tag);
     d.textContent = text;
@@ -36,14 +36,14 @@ function resultSections(l: LookupResponse): HTMLElement[] {
     el("div", variantTag(l.content), muted),
     el("div", `${l.gloss}`, "margin-top:6px;font-weight:600"),
     el("div", `EN: ${t.english}`),
-    ...t.englishExamples.map((e) => el("div", `• ${e}`, muted)),
-    el("div", `HU: ${t.hungarian}`, "margin-top:4px"),
-    el("div", `• ${t.hungarianExample}`, muted),
+    el("div", `HU: ${t.hungarian}`),
+    ...t.examples.map((e) => el("div", `• ${e}`, muted)),
   ];
   if (l.content.otherMeanings.length) {
     out.push(el("div", "Other meanings", "margin-top:8px;font-weight:600"));
     for (const m of l.content.otherMeanings) {
-      out.push(el("div", m.english), el("div", `• ${m.example}`, muted));
+      const reflexive = l.lemma.startsWith("sich ") ? l.lemma : `sich ${l.lemma}`;
+      out.push(el("div", m.reflexive ? `${reflexive}: ${m.english}` : m.english), el("div", `• ${m.example}`, muted));
     }
   }
   return out;

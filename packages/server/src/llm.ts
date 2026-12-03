@@ -1,7 +1,7 @@
 // LLM gateway: typed tasks over a text transport. Every reply is parsed and checked against
 // a schema; an invalid reply is retried once, then becomes an LlmError. The transport is the seam:
 // ClaudeTransport talks to the API, tests use a fake.
-import type { EntryContent, Variant } from "@inge/shared";
+import { CONTENT_VERSION, type EntryContent, type Variant } from "@inge/shared";
 import type { LookupContext } from "./context.ts";
 
 export type Task = "findLemma" | "resolveMeaning" | "writeQuestions" | "gradeAnswers";
@@ -91,10 +91,11 @@ export function checkContent(v: unknown): EntryContent {
   const otherVariant = strOrNull(o.otherVariant, "otherVariant");
   if (o.variant !== "common" && otherVariant === null) throw new Error("missing otherVariant for a variant-specific word");
   const t = (o.thisMeaning ?? {}) as Record<string, unknown>;
-  const ex = t.englishExamples;
-  if (!Array.isArray(ex) || ex.length < 2 || !ex.every(nonEmpty)) throw new Error("need at least two English examples for this meaning");
+  const ex = t.examples;
+  if (!Array.isArray(ex) || ex.length < 2 || !ex.every(nonEmpty)) throw new Error("need at least two German examples for this meaning");
   if (!Array.isArray(o.otherMeanings)) throw new Error("missing otherMeanings (use [] if none)");
   return {
+    version: CONTENT_VERSION,
     grammar: {
       article: strOrNull(g.article, "grammar.article"),
       plural: strOrNull(g.plural, "grammar.plural"),
@@ -104,18 +105,18 @@ export function checkContent(v: unknown): EntryContent {
     otherVariant: o.variant === "common" ? null : otherVariant,
     thisMeaning: {
       english: need(t.english, "English translation"),
-      englishExamples: (ex as string[]).map((x) => x.trim()),
       hungarian: need(t.hungarian, "Hungarian translation"),
-      hungarianExample: need(t.hungarianExample, "Hungarian example"),
+      examples: (ex as string[]).map((x) => x.trim()),
     },
     otherMeanings: o.otherMeanings.map((m: any) => ({
       english: need(m?.english, "other meaning translation"),
+      reflexive: m?.reflexive === true,
       example: need(m?.example, "other meaning example"),
     })),
   };
 }
 
-const CONTENT_FORMAT = `"content": {"grammar": {"article": "der|die|das or null", "plural": "plural form or null", "separablePrefix": "e.g. an, or null"}, "variant": "common|DE|CH", "otherVariant": "the other variant's equivalent, required unless variant is common, else null", "thisMeaning": {"english": "...", "englishExamples": ["...", "..."], "hungarian": "...", "hungarianExample": "..."}, "otherMeanings": [{"english": "...", "example": "..."}]}`;
+const CONTENT_FORMAT = `"content": {"grammar": {"article": "der|die|das or null", "plural": "plural form or null", "separablePrefix": "e.g. an, or null"}, "variant": "common|DE|CH", "otherVariant": "the other variant's equivalent, required unless variant is common, else null", "thisMeaning": {"english": "...", "hungarian": "...", "examples": ["German sentence", "German sentence"]}, "otherMeanings": [{"english": "...", "reflexive": false, "example": "German sentence"}]}`;
 
 export function createGateway(transport: LlmTransport, models: Models): LlmGateway {
   async function ask<T>(req: LlmRequest, check: (v: unknown) => T): Promise<T> {
@@ -210,7 +211,11 @@ export function createGateway(transport: LlmTransport, models: Models): LlmGatew
       return ask(
         {
           task: "resolveMeaning", model: models.resolveMeaning,
-          system: `You decide which meaning of a German lemma a word has in context. If one of the existing entries has the same meaning, return its id. Otherwise return null and give a short English gloss naming the new meaning (like "bolt (door)"). Also give "content" describing that meaning for a learner: grammar (article/gender, plural, separable prefix where relevant), the variant tag ("common", or "DE"/"CH" if the word belongs to only one; then give the other variant's equivalent, e.g. Velo -> Fahrrad), this meaning's English translation with at least two English example sentences using it in this meaning, its Hungarian translation with one Hungarian example sentence using it in this meaning, and other meanings of the lemma (at least two if they exist, otherwise an empty list), each with an English translation and one English example sentence, no Hungarian. Include "content" when entryId is null, or when the matched entry is marked [no content stored]; otherwise set it to null. ${common(variant)} Format: {"entryId": <id or null>, "gloss": "...", ${CONTENT_FORMAT} or null}`,
+          system: `You decide which meaning of a German lemma a word has in context. If one of the existing entries has the same meaning, return its id; otherwise return null. Include "germanMeanings" and "content" when entryId is null, or when the matched entry is marked [no content stored]; otherwise set both to null.
+First determine, in German, the meanings the lemma has in German and put them in "germanMeanings", split the way a monolingual German dictionary such as Duden splits them: different English translations of one German meaning are not separate meanings, and reflexive uses (sich …) count as meanings of their own. Only then translate them. Never add a meaning that only an English or Hungarian translation of the word has.
+"gloss" is a short English phrase naming the meaning in context (like "bolt (door)").
+"content" describes that meaning for a learner: grammar (article/gender, plural, separable prefix where relevant), the variant tag ("common", or "DE"/"CH" if the word belongs to only one; then give the other variant's equivalent, e.g. Velo -> Fahrrad), and in "thisMeaning" its English translation, its Hungarian translation and two or three example sentences using the lemma in this meaning. "otherMeanings" holds every other meaning in "germanMeanings" (an empty list if there is none), each with an English translation, "reflexive" (true for a reflexive use) and one example sentence, no Hungarian. All example sentences are in German, never in English or Hungarian.
+${common(variant)} Format: {"entryId": <id or null>, "germanMeanings": ["meaning defined in German"] or null, "gloss": "...", ${CONTENT_FORMAT} or null}`,
           user: `${ctxText(ctx, word)}\nLemma: ${lemma}\nExisting entries:\n${known}`,
         },
         (v) => {
@@ -239,7 +244,7 @@ export class ClaudeTransport implements LlmTransport {
     const res = await this.fetchImpl("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": this.apiKey, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model: req.model, max_tokens: 1500, system: req.system, messages: [{ role: "user", content: req.user }] }),
+      body: JSON.stringify({ model: req.model, max_tokens: 3000, system: req.system, messages: [{ role: "user", content: req.user }] }),
     });
     if (!res.ok) throw new LlmError(`Claude API error ${res.status}`);
     const data = (await res.json()) as { content?: Array<{ type: string; text?: string }> };
