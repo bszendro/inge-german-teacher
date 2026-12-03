@@ -7,7 +7,7 @@ export type PopupContent =
   | { kind: "result"; word: string; lookup: LookupResponse }
   | { kind: "error"; word: string; message: string };
 
-const FLAG = { DE: "🇩🇪", CH: "🇨🇭" } as const;
+export const FLAG = { DE: "🇩🇪", CH: "🇨🇭" } as const;
 
 /** Header line: article/gender, lemma, plural, separable prefix. */
 export function headline(l: LookupResponse): string {

@@ -1,13 +1,11 @@
-import type { Variant } from "@inge/shared";
 import type { FieldSpec } from "./extract.ts";
+import type { Site } from "./sites.ts";
 
-export interface Site {
-  /** Regular expression tested against the tab URL. */
-  urlPattern: string;
-  variant: Variant;
-  fields: FieldSpec[];
+export interface Settings {
+  token: string;
+  /** Only the user's extra sites; see siteList for the full list. */
+  sites: Site[];
 }
-export interface Settings { token: string; sites: Site[] }
 
 /** The subset of chrome.storage.local the extension uses. */
 export interface KeyValueStorage {
@@ -18,6 +16,7 @@ export interface KeyValueStorage {
 export type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isWebUrl = (v: unknown): v is string => typeof v === "string" && URL.canParse(v) && /^https?:$/.test(new URL(v).protocol);
 const nonEmptyArray = (v: unknown): v is unknown[] => Array.isArray(v) && v.length > 0;
 
 export function parseSites(json: string): Result<{ sites: Site[] }> {
@@ -30,6 +29,8 @@ export function parseSites(json: string): Result<{ sites: Site[] }> {
   for (const [i, s] of raw.entries()) {
     const at = `sites[${i}]`;
     if (!isObj(s)) return { ok: false, error: `${at} must be an object.` };
+    if (typeof s.name !== "string" || !s.name.trim()) return { ok: false, error: `${at}.name must be a non-empty string.` };
+    if (!isWebUrl(s.startUrl)) return { ok: false, error: `${at}.startUrl must be an http(s) URL.` };
     if (typeof s.urlPattern !== "string") return { ok: false, error: `${at}.urlPattern must be a string.` };
     try { new RegExp(s.urlPattern); }
     catch { return { ok: false, error: `${at}.urlPattern is not a valid regular expression.` }; }
@@ -43,7 +44,7 @@ export function parseSites(json: string): Result<{ sites: Site[] }> {
         return { ok: false, error: `${fat}.selectors must be a non-empty array of CSS selectors.` };
       fields.push({ name: f.name, selectors: f.selectors as string[] });
     }
-    sites.push({ urlPattern: s.urlPattern, variant: s.variant, fields });
+    sites.push({ name: s.name.trim(), startUrl: s.startUrl, urlPattern: s.urlPattern, variant: s.variant, fields });
   }
   return { ok: true, sites };
 }

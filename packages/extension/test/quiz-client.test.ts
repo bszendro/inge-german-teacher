@@ -22,4 +22,20 @@ describe("createQuiz", () => {
   it("reports the server's reason otherwise", async () => {
     expect(await createQuiz("t", "u", (async () => reply(502, { error: "boom" })) as any)).toEqual({ ok: false, error: "quiz failed: boom" });
   });
+  it("gives up after 15 seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      // Like the real fetch: never answers, and rejects once aborted.
+      const f = ((_url: string, init: RequestInit) =>
+        new Promise((_ok, fail) => init.signal!.addEventListener("abort", () => fail(new DOMException("aborted", "AbortError"))))) as any;
+      let result: unknown;
+      void createQuiz("t", "u", f).then((r) => (result = r));
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toEqual({ ok: false, error: "quiz request timed out" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

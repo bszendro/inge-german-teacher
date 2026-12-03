@@ -5,7 +5,7 @@
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": { "service_worker": "background.js", "type": "module" },
-  "action": { "default_title": "Capture article for Inge" },
+  "action": { "default_title": "Inge", "default_popup": "panel.html" },
   "options_page": "options.html",
   "content_scripts": [
     { "matches": ["http://*/*", "https://*/*"], "js": ["lookup.js"], "run_at": "document_idle" }
@@ -14,6 +14,10 @@
     "quiz": {
       "suggested_key": { "default": "Alt+Shift+Q" },
       "description": "Start an Inge quiz on this article"
+    },
+    "capture": {
+      "suggested_key": { "default": "Alt+Shift+C" },
+      "description": "Capture this article for Inge (debugging)"
     }
   }
 }

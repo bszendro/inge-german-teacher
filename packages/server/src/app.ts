@@ -1,7 +1,7 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { DEFAULT_PORT, TOKEN_HEADER, type CaptureRequest, type CaptureResponse, type CreateQuizResponse, type LookupRequest } from "@inge/shared";
+import { DEFAULT_PORT, TOKEN_HEADER, type CaptureRequest, type CaptureResponse, type CreateQuizResponse, type LookupRequest, type StatusResponse } from "@inge/shared";
 import { migrate, upsertArticle } from "./db.ts";
 import { LlmError, type LlmGateway } from "./llm.ts";
 import { lookup, LookupRejected } from "./lookup.ts";
@@ -10,6 +10,8 @@ import { createQuiz, getQuiz, moreQuestions, QuizRejected, useHint } from "./qui
 import { renderQuizPage } from "./quiz-page.ts";
 
 export interface AppOptions { db: DatabaseSync; token: string; llm: LlmGateway; now?: () => Date;
+  /** Whether the server has an Anthropic API key; only reported by /status. */
+  apiKeySet?: boolean;
   /** The server's own origin; state-changing quiz-page requests must come from it. */
   origin?: string }
 
@@ -47,7 +49,7 @@ function parseCapture(body: unknown): CaptureRequest | null {
   return { url: b.url, title: b.title, variant: b.variant, fields: fields as Record<string, string> };
 }
 
-export function createApp({ db, token, llm, now = () => new Date(), origin = `http://127.0.0.1:${DEFAULT_PORT}` }: AppOptions) {
+export function createApp({ db, token, llm, now = () => new Date(), apiKeySet = false, origin = `http://127.0.0.1:${DEFAULT_PORT}` }: AppOptions) {
   migrate(db);
   const app = new Hono();
 
@@ -56,7 +58,7 @@ export function createApp({ db, token, llm, now = () => new Date(), origin = `ht
     if (!tokenMatches(c.req.header(TOKEN_HEADER), token)) return c.json({ error: "unauthorized" }, 401);
     await next();
   };
-  for (const path of ["/capture", "/lookup", "/quiz"]) app.use(path, tokenGuard);
+  for (const path of ["/status", "/capture", "/lookup", "/quiz"]) app.use(path, tokenGuard);
 
   // The quiz page is opened by navigation and cannot carry the token; its random id is the access
   // control. Its state-changing requests must come from the server's own origin.
@@ -64,6 +66,8 @@ export function createApp({ db, token, llm, now = () => new Date(), origin = `ht
     if (c.req.method !== "GET" && c.req.header("origin") !== origin) return c.json({ error: "bad origin" }, 403);
     await next();
   });
+
+  app.get("/status", (c) => c.json({ apiKeySet } satisfies StatusResponse));
 
   app.post("/capture", async (c) => {
     const body = parseCapture(await c.req.json().catch(() => null));

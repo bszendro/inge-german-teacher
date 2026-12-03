@@ -16,6 +16,11 @@ export interface CaptureResponse {
 
 export interface ErrorResponse { error: string }
 
+export interface StatusResponse {
+  /** Presence only; the key is not checked against Claude. */
+  apiKeySet: boolean;
+}
+
 export const TOKEN_HEADER = "x-inge-token";
 export const DEFAULT_PORT = 8787;
 

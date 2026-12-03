@@ -11,6 +11,8 @@ function fakeStorage(): KeyValueStorage & { data: Record<string, unknown> } {
 }
 
 const sites = [{
+  name: "Example",
+  startUrl: "https://example.org/",
   urlPattern: "^https://www\\.watson\\.ch/",
   variant: "CH",
   fields: [{ name: "article", selectors: ["h2.title", "p.text"] }],
@@ -34,6 +36,10 @@ describe("saveSettings", () => {
 
   it.each([
     ["not an array", `{}`, /must be a JSON array/],
+    ["missing a name", JSON.stringify([{ ...sites[0], name: undefined }]), /sites\[0\]\.name must be a non-empty string/],
+    ["blank name", JSON.stringify([{ ...sites[0], name: "  " }]), /sites\[0\]\.name must be a non-empty string/],
+    ["missing a start URL", JSON.stringify([{ ...sites[0], startUrl: undefined }]), /sites\[0\]\.startUrl must be an http\(s\) URL/],
+    ["start URL not a web address", JSON.stringify([{ ...sites[0], startUrl: "javascript:alert(1)" }]), /sites\[0\]\.startUrl must be an http\(s\) URL/],
     ["missing variant", JSON.stringify([{ ...sites[0], variant: "FR" }]), /sites\[0\]\.variant must be "DE" or "CH"/],
     ["bad regex", JSON.stringify([{ ...sites[0], urlPattern: "(" }]), /sites\[0\]\.urlPattern is not a valid regular expression/],
     ["no selectors", JSON.stringify([{ ...sites[0], fields: [{ name: "a", selectors: [] }] }]), /sites\[0\]\.fields\[0\]\.selectors must be a non-empty array/],
