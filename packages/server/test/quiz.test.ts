@@ -302,6 +302,16 @@ describe("due entries", () => {
     expect(await page(await startQuiz())).not.toContain("in this article");
   });
 
+  it("does not count a due entry met in this article, even when it gets no question", async () => {
+    const riegel = entry("Riegel", "bolt (door)", "Der «Riegel» klemmt.");
+    db.prepare("UPDATE entry SET due_at = ? WHERE id = ?").run(day(4), riegel);
+    const matches: Array<[number, string]> = [];
+    for (const l of ["a", "b", "c"]) matches.push([await dueEntry(l, `g${l}`, day(1)), SENTENCE]);
+    found(...matches);
+    written(matches.map(([id], i) => [id, `Q${i}`] as [number, string]));
+    expect(await page(await startQuiz())).not.toContain("in this article");
+  });
+
   it("does not reuse a due entry used earlier in the same quiz", async () => {
     const bellen = await dueEntry("bellen", "to bark", day(1));
     const other = await dueEntry("x", "gx", day(2));

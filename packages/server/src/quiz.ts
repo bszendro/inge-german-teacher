@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Variant } from "@inge/shared";
 import { findSentence } from "./context.ts";
-import type { Grade, Issue, LlmGateway, MissReason, QuestionTarget } from "./llm.ts";
+import type { EntryWithSentence, Grade, Issue, LlmGateway, MissReason, QuestionTarget } from "./llm.ts";
 
 export const BATCH_SIZE = 3;
 /** At most this many due entries, the most overdue ones, are looked for in the article. */
@@ -46,20 +46,22 @@ const USED_IN_QUIZ = `
 
 /**
  * The due entries that appear in the article in the same meaning, most overdue first, each with the
- * article sentence where it appears; and the ids of all due entries not yet used in this quiz,
- * including those beyond the ones looked for.
+ * article sentence where it appears; and how many due entries aren't in it, including any beyond the
+ * ones looked for. An entry with an occurrence in this article is in it, even if the matching missed it.
+ * Entries already used in this quiz are left out altogether.
  */
-async function findDueTargets(db: DatabaseSync, llm: LlmGateway, now: Date, quizId: string, article: ArticleText) {
+async function findDueTargets(db: DatabaseSync, llm: LlmGateway, now: Date, quiz: QuizRow, article: ArticleText) {
   const due = db.prepare(
     `SELECT e.id AS entryId, e.lemma, e.gloss,
-            COALESCE((SELECT sentence FROM occurrence o WHERE o.entry_id = e.id ORDER BY o.id DESC LIMIT 1), '') AS sentence
+            COALESCE((SELECT sentence FROM occurrence o WHERE o.entry_id = e.id ORDER BY o.id DESC LIMIT 1), '') AS sentence,
+            EXISTS (SELECT 1 FROM occurrence o WHERE o.entry_id = e.id AND o.article_id = ?) AS met_here
      FROM entry e WHERE e.due_at <= ? AND e.id NOT IN (${USED_IN_QUIZ})
      ORDER BY e.due_at, e.id`,
-  ).all(now.toISOString(), quizId, quizId) as unknown as QuestionTarget[];
-  const dueIds = due.map((d) => d.entryId);
-  if (due.length === 0) return { targets: [], dueIds };
+  ).all(quiz.article_id, now.toISOString(), quiz.id, quiz.id) as unknown as Array<EntryWithSentence & { met_here: number }>;
+  if (due.length === 0) return { targets: [], absent: 0 };
 
-  const entries = due.slice(0, MAX_DUE_SENT).map((d) => ({ ...d, sentence: unmark(d.sentence) }));
+  const entries = due.slice(0, MAX_DUE_SENT)
+    .map(({ entryId, lemma, gloss, sentence }) => ({ entryId, lemma, gloss, sentence: unmark(sentence) }));
   const matches = await llm.findDueEntriesInArticle({ title: article.title, text: article.text, variant: article.variant, entries });
   // A match counts only if its sentence is really in the article.
   const targets = entries.flatMap((e) => {
@@ -70,7 +72,8 @@ async function findDueTargets(db: DatabaseSync, llm: LlmGateway, now: Date, quiz
     }
     return [];
   });
-  return { targets, dueIds };
+  const matched = new Set(targets.map((t) => t.entryId));
+  return { targets, absent: due.filter((d) => !d.met_here && !matched.has(d.entryId)).length };
 }
 
 /** Writes one batch of questions: due entries found in the article first, then this article's entries, then common words. */
@@ -81,7 +84,7 @@ async function addBatch(db: DatabaseSync, llm: LlmGateway, now: Date, quiz: Quiz
   const article: ArticleText = { title: row.title, variant: row.variant, text: fields.join("\n"), fields };
   const used = db.prepare("SELECT lemma, text FROM quiz_question WHERE quiz_id = ? ORDER BY id").all(quiz.id) as Array<{ lemma: string; text: string }>;
 
-  const due = await findDueTargets(db, llm, now, quiz.id, article);
+  const due = await findDueTargets(db, llm, now, quiz, article);
   // Entries with an occurrence in this article (any day), most recently met first, not yet used in this quiz.
   const met = db.prepare(
     `SELECT e.id AS entryId, e.lemma, e.gloss,
@@ -94,9 +97,6 @@ async function addBatch(db: DatabaseSync, llm: LlmGateway, now: Date, quiz: Quiz
   const dueTargetIds = new Set(due.targets.map((t) => t.entryId));
   const targets = [...due.targets, ...met.filter((t) => !dueTargetIds.has(t.entryId))].slice(0, BATCH_SIZE);
   const k = BATCH_SIZE - targets.length;
-  // An entry met in this article and asked about is in it, even if the matching missed it.
-  const inArticle = new Set([...due.targets, ...targets].map((t) => t.entryId));
-  const dueAbsent = due.dueIds.filter((id) => !inArticle.has(id)).length;
 
   const written = await llm.writeQuestions({
     title: article.title, text: article.text, variant: article.variant,
@@ -125,7 +125,7 @@ async function addBatch(db: DatabaseSync, llm: LlmGateway, now: Date, quiz: Quiz
     }
     for (const c of picked) insert.run(quiz.id, null, c.lemma, c.gloss, c.sentence, c.question, at, batch);
     db.prepare("UPDATE quiz SET batch = ?, last_missing = ?, last_due_absent = ? WHERE id = ?")
-      .run(batch, BATCH_SIZE - targets.length - picked.length, dueAbsent, quiz.id);
+      .run(batch, BATCH_SIZE - targets.length - picked.length, due.absent, quiz.id);
     db.exec("COMMIT");
   } catch (e) {
     db.exec("ROLLBACK");

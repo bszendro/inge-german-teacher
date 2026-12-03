@@ -20,12 +20,13 @@ export interface FindDueEntriesInput {
   text: string;
   variant: Variant;
   /** Due entries, each with one of its occurrence sentences. */
-  entries: QuestionTarget[];
+  entries: EntryWithSentence[];
 }
 /** A due entry that appears in the article in the same meaning, and the article sentence the model quoted for it. */
 export interface DueMatch { entryId: number; sentence: string }
 
-export interface QuestionTarget { entryId: number; lemma: string; gloss: string; sentence: string }
+export interface EntryWithSentence { entryId: number; lemma: string; gloss: string; sentence: string }
+export type QuestionTarget = EntryWithSentence;
 export interface CommonQuestion { question: string; lemma: string; gloss: string; sentence: string }
 export interface WriteQuestionsInput {
   title: string;
