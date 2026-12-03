@@ -44,7 +44,7 @@ My personal record of entries. It only holds entries I have shown I don't know, 
 ## Practice
 
 **State**:
-Where an entry stands: **learning** (when it enters the lexicon through a lookup or a missed target, or when I look it up again) → **known** (after enough correct reviews over time).
+Where an entry stands: **learning** (when it enters the lexicon through a lookup or a missed target, when I look it up again, or when I miss it as a target) → **known** (after enough correct reviews over time).
 
 **Due**:
 An entry whose next review date has arrived. This is a property of the entry and doesn't depend on what I'm reading.
