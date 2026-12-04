@@ -1,6 +1,5 @@
 // Field text extraction. Builds text from DOM text nodes (not innerText) and keeps a
 // node -> offset map, so any DOM position maps back to an exact offset in the field text.
-// Ported from page-reader/spike/extension/extract.js.
 
 const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
 const INLINE = new Set(["inline", "inline-block", "contents", "ruby", "ruby-text"]);
