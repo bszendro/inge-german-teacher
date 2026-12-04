@@ -13,6 +13,7 @@ describe("built-in sites", () => {
       ["watson", "CH", "https://www.watson.ch/"],
       ["tagesschau", "DE", "https://www.tagesschau.de/"],
       ["heise online", "DE", "https://www.heise.de/news/"],
+      ["Golem", "DE", "https://www.golem.de/news/"],
     ]);
   });
 
@@ -21,6 +22,8 @@ describe("built-in sites", () => {
     ["https://www.tagesschau.de/inland/a.html", "tagesschau"],
     ["https://www.heise.de/news/a.html", "heise online"],
     ["https://www.heise.de/forum/", undefined],
+    ["https://www.golem.de/news/a.html", "Golem"],
+    ["https://www.golem.de/specials/", undefined],
     ["https://example.org/a", undefined],
   ])("configure %s as %s", (url, name) => {
     expect(findSite([], url)?.name).toBe(name);
@@ -33,13 +36,13 @@ describe("built-in sites", () => {
 
 describe("user sites", () => {
   it("are added after the built-ins", () => {
-    expect(siteList([extra]).map((s) => s.name)).toEqual(["watson", "tagesschau", "heise online", "Example"]);
+    expect(siteList([extra]).map((s) => s.name)).toEqual(["watson", "tagesschau", "heise online", "Golem", "Example"]);
     expect(findSite([extra], "https://example.org/a")).toEqual(extra);
   });
 
   it("replace a built-in with the same urlPattern", () => {
     const mine = { ...extra, name: "my watson", urlPattern: "^https://www\\.watson\\.ch/" };
-    expect(siteList([mine]).map((s) => s.name)).toEqual(["my watson", "tagesschau", "heise online"]);
+    expect(siteList([mine]).map((s) => s.name)).toEqual(["my watson", "tagesschau", "heise online", "Golem"]);
     expect(findSite([mine], "https://www.watson.ch/a")).toEqual(mine);
   });
 });

@@ -6,7 +6,7 @@ Personal German vocabulary teacher. See `GLOSSARY.md`.
 - `npm start` — server on 127.0.0.1:8787; prints the token on first start (stored in `data/token`, DB in `data/inge.db`)
 - `npm run build` — bundles the Chrome extension to `packages/extension/dist`; load it unpacked at `chrome://extensions`
 - Extension options page: paste the token.
-- Built-in sites: [watson](https://www.watson.ch/) 🇨🇭, [tagesschau](https://www.tagesschau.de/) 🇩🇪, [heise online](https://www.heise.de/news/) 🇩🇪. Add others on the options page (`name` and `startUrl` are required; the same `urlPattern` as a built-in replaces it), e.g.
+- Built-in sites: [watson](https://www.watson.ch/) 🇨🇭, [tagesschau](https://www.tagesschau.de/) 🇩🇪, [heise online](https://www.heise.de/news/) 🇩🇪, [Golem](https://www.golem.de/news/) 🇩🇪. Add others on the options page (`name` and `startUrl` are required; the same `urlPattern` as a built-in replaces it), e.g.
   `[{"name":"Example","startUrl":"https://example.org/","urlPattern":"^https://example\\.org/","variant":"DE","fields":[{"name":"article","selectors":["article h1","article p"]}]}]`
 - If you saved a site list before the sites were built in, clear it (save `[]`), or it overrides them.
 - The toolbar button opens a panel: a notice if something is wrong (no token, server not running, wrong token, no API key), "Quiz me on this article" on a configured page, and the site list (click to open a site).

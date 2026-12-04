@@ -46,7 +46,7 @@ describe("site list", () => {
   it("shows each site's name and variant flag, and opens its start URL on click", () => {
     const openTab = vi.fn();
     mountPanel(root, deps({ openTab }));
-    expect([...root.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["🇨🇭 watson", "🇩🇪 tagesschau", "🇩🇪 heise online"]);
+    expect([...root.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["🇨🇭 watson", "🇩🇪 tagesschau", "🇩🇪 heise online", "🇩🇪 Golem"]);
     button("tagesschau")!.click();
     expect(openTab).toHaveBeenCalledWith("https://www.tagesschau.de/");
   });

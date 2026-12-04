@@ -29,6 +29,12 @@ const BUILTIN_SITES: Site[] = [
     fields: article("h1.a-article-header__title", "p.a-article-header__lead", "p.a-caption__text",
       "div.article-content > p", "h3.subheading"),
   },
+  {
+    name: "Golem", variant: "DE", startUrl: "https://www.golem.de/news/", urlPattern: "^https://www\\.golem\\.de/news/",
+    fields: article("span.go-article-header__kicker", "span.go-article-header__title",
+      "div.go-article-header__disclaimer", "div.go-article-header__series", "div.go-article-header__intro",
+      "span.go-media__caption", "main > article > div > p", "main > article > p", "main > article > h2"),
+  },
 ];
 
 /** The built-in sites plus the user's; a user site with a built-in's urlPattern takes its place. */
